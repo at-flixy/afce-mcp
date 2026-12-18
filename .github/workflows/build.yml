@@ -64,6 +64,8 @@ jobs:
           codesign --verify --deep --strict ".local/Extracted package/AFCE-MCP/afce.app"
       - name: Start the packaged macOS editor with a source file
         if: runner.os == 'macOS'
+        env:
+          QT_DEBUG_PLUGINS: "1"
         run: |
           python - <<'PY'
           import pathlib, subprocess

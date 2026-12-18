@@ -66,6 +66,26 @@ done
 macdeployqt "$app" "${deploy[@]}" -no-plugins -no-strip
 printf '[Paths]\nPlugins = PlugIns\n' > "$app/Contents/Resources/qt.conf"
 
+# macdeployqt can treat extra executables as siblings of the main binary.
+# Our plug-ins live one directory deeper. Resolve their load commands against
+# the shipped Frameworks folder, independent of the host's Qt search paths.
+for dylib in "$plugins"/*/*.dylib; do
+    echo "Checking $(basename "$dylib")"
+    otool -L "$dylib"
+    while read -r dep; do
+        case "$dep" in
+            */Frameworks/*) relative="${dep#*/Frameworks/}" ;;
+            @rpath/*) relative="${dep#@rpath/}" ;;
+            *) continue ;;
+        esac
+        [[ -f "$app/Contents/Frameworks/$relative" ]] || continue
+        target="@executable_path/../Frameworks/$relative"
+        if [[ "$dep" != "$target" ]]; then
+            install_name_tool -change "$dep" "$target" "$dylib"
+        fi
+    done < <(otool -L "$dylib" | awk 'NR > 1 && $1 ~ /^@/ {print $1}')
+done
+
 # A development machine with Homebrew installed can hide missing dependencies.
 # Check every executable, framework, plug-in and transitive dylib before shipping.
 external="$build/external.txt"
