@@ -1,108 +1,71 @@
-How to build AFCE?
-==================
+# Build AFCE from source
 
-This edition was tested on Windows x64 with Qt 5.15.2, qmake and MinGW.
-The original Linux and macOS instructions below are unverified for the importer.
+This project uses qmake, Qt 5.15 (Core, Gui, Svg, Xml, Widgets, PrintSupport, Test and lrelease), a C11 compiler and a C++14 compiler. The [CI matrix](.github/workflows/build.yml) builds for Windows x64 and for macOS on Apple Silicon and Intel. Use a separate, clean checkout for a release so the package cannot pick up older build files. Build scripts write to `.local/`, `.deps/` and `outputs/`.
 
-Requirements
-------------
-* C++14 and C11 compilers, make
-* Qt 5.15 including QtGui, QtSvg, QtXml, QtWidgets, QtPrintSupport and lrelease
-* Python 3.9+ at build time. Run `python tools/fetch_parsers.py` in
-  the source root before qmake. It downloads and verifies four pinned
-  source archives under .deps. A populated .deps can be reused offline.
-  The application runs without Python or network access.
+Python 3.12 is used in CI. `tools/fetch_parsers.py` fetches four pinned Tree-sitter archives and checks their SHA-256 digests before extracting sources into `.deps/`. Pre-populated archives can be reused offline. Python is optional for end users who only run the editor.
 
-Windows x64
------------
-Use a Qt 5.15 MinGW x64 environment with qmake, g++ and mingw32-make on PATH.
-In PowerShell at the root of this checkout, run
+## Windows x64
 
-    python tools/fetch_parsers.py
-    New-Item -ItemType Directory -Force .local/build
-    Push-Location .local/build
-    qmake ../../afce.pro CONFIG+=release
-    mingw32-make -j4 -f Makefile.Release
-    Pop-Location
-    ./tools/package.ps1
-    ./outputs/AFCE/afce.exe
+In a PowerShell session with Qt 5.15.2 MinGW x64 and its matching MinGW 8.1 x64 tools available, check the toolchain, build the editor, renderer and Qt tests, and package both ZIPs.
 
-The packaging script creates outputs/AFCE-Windows-x64.zip and copies the
-runtime libraries, translations, generators, help, licenses and examples.
-Use an empty output directory for a new distribution.
+```powershell
+qmake -v
+g++ --version
+mingw32-make --version
+.\tools\build-windows.ps1
+```
 
-Tests
------
-With QtTest installed, from the same source root, run
+The workflow shows how to install the same toolchain with aqtinstall. The build script compiles the editor and test target in separate directories. To rebuild only the ZIPs after changing documentation or the Python server, run `.\tools\package.ps1` followed by `.\tools\package-mcp.ps1` using the same environment.
 
-    Push-Location .local/build
-    qmake ../../afce.pro CONFIG+=release CONFIG+=afce_tests
-    mingw32-make -j4 -f Makefile.Release
-    Copy-Item -LiteralPath locale,../../generators,../../help -Destination release -Recurse -Force
-    ./release/afce_tests.exe
-    Pop-Location
+* `outputs/AFCE-Windows-x64.zip` contains the desktop editor, its Qt dependencies, translations, examples, generators, help and licenses.
+* `outputs/AFCE-MCP-Windows-x64.zip` additionally contains the renderer, Python server and installer.
 
-Set AFCE_CAPTURE_DIR to capture the test screenshots, SVG and AFC file.
-The clipboard shortcut test uses a separate Qt offscreen process. Ensure
-the qoffscreen platform plugin is available in the Qt development kit.
-Run qmake again without CONFIG+=afce_tests to return to the app target.
+To extract the package for smoke tests, use
 
-Local MCP server for Codex
---------------------------
-After the Windows x64 desktop build and packaging, use the same Qt 5.15
-environment and the same .deps to build the console helper and bundle.
+```powershell
+Expand-Archive outputs/AFCE-MCP-Windows-x64.zip ".local/Extracted package"
+```
 
-    New-Item -ItemType Directory -Force .local/native
-    Push-Location .local/native
-    qmake ../../native/afce-render.pro CONFIG+=release
-    mingw32-make -j4 -f Makefile.Release
-    Pop-Location
-    ./tools/package-mcp.ps1
+## macOS
 
-The native process handles one JSON request from stdin and exits. The
-Python MCP service runs over stdio and uses that process for all parsing
-and drawing. The file outputs/AFCE-MCP-Windows-x64.zip contains both
-the editor and the service. Follow [mcp/MCP.md](mcp/MCP.md) to register it.
+Use a native Terminal on macOS 15, Xcode with the macOS SDK selected, Python 3.12 and Homebrew. Install [Qt 5.15](https://formulae.brew.sh/formula/qt@5) or use a compatible Qt 5.15 installation containing qmake, lrelease, the offscreen platform plug-in and macdeployqt. The Homebrew formula is deprecated. Building with Qt 6 is currently unsupported.
 
-To run local integration tests without changing any Codex settings, use
-Python 3.12 in a throwaway environment and the packaged application.
+```bash
+brew install qt@5
+export PATH="$(brew --prefix qt@5)/bin:$PATH"
+qmake -v
+python3 tools/fetch_parsers.py
+bash tools/package-macos.sh
+ditto -x -k "outputs/AFCE-MCP-macOS-$(uname -m).zip" ".local/Extracted package"
+codesign --verify --deep --strict ".local/Extracted package/AFCE-MCP/afce.app"
+```
 
-    python -m venv .local/mcp-tests
-    ./.local/mcp-tests/Scripts/python.exe -m pip install -r mcp/requirements.txt
-    ./.local/mcp-tests/Scripts/python.exe -I -X utf8 tests/mcp_test.py --bundle outputs/AFCE-MCP
+Each machine builds one architecture (`arm64` or `x86_64`). The script runs QtTest, builds the GUI, places the MCP renderer in `afce.app/Contents/MacOS`, deploys the Qt frameworks and checks linked libraries. It applies an ad hoc signature for local execution. This does not provide Apple notarization or a Developer ID signature. Retain framework symlinks and executable permissions when unpacking or moving the application. Use Finder or `ditto` on macOS.
 
-The suite calls the server with an SDK client. It checks the ten read-only
-cases in tests/mcp-evaluation.xml, pagination, partial success, invalid
-inputs, output formats and non-execution of supplied code.
+## Integration tests
 
-Building in Linux
------------------
-* Install Qt 5.15 development packages and qttools5-dev-tools.
-* Run `python3 tools/fetch_parsers.py` in the source root.
-* `qmake` (or `qmake afce.pro`)
-* `make`
+Create a virtual environment and run the actual MCP client against an extracted package with the native renderer. These tests require no AI credentials, do not modify existing client registrations, and write diagrams to a temporary folder.
 
-Installation
-------------
-`make install`
-or
-`make install INSTALL_ROOT=dir`
-if you want to install in the specific directory (dir).
+Windows PowerShell
 
-Using Qt Creator
-----------------
-Also you can use Qt Creator. Just open afce.pro and build AFCE (`Ctrl+B`).
+```powershell
+python -m venv .local/mcp-tests
+.\.local\mcp-tests\Scripts\python.exe -m pip install -r mcp/requirements.txt
+.\.local\mcp-tests\Scripts\python.exe -I -X utf8 tests/mcp_test.py --bundle ".local/Extracted package/AFCE-MCP"
+```
 
-Creation Windows installer
---------------------------
-There is `afce.nsi` file in the source files. This file can be compiled by Nullsoft Installation System (NSIS). You can correct some constants for your environment.
+macOS
 
-Building on MacOS X
-------------------
-Before building application be sure that XCode is installed. Then you can install Qt.
-Correct version of `QMAKE_MAC_SDK` in `afce.pro`. Now you can build AFCE:
+```bash
+python3 -m venv .local/mcp-tests
+.local/mcp-tests/bin/python -m pip install -r mcp/requirements.txt
+.local/mcp-tests/bin/python -I -X utf8 tests/mcp_test.py --bundle ".local/Extracted package/AFCE-MCP"
+```
 
-* qmake
-* make
+The suite covers tool discovery, previews, read-only cases in tests/mcp-evaluation.xml, error handling, pagination, output formats, the common exit and non-execution of supplied code. The Qt suite tests import, rendering and editor interactions. Its clipboard test uses the in-memory clipboard provided by the Qt offscreen plug-in. Set `AFCE_CAPTURE_DIR` before running QtTest to capture screenshots and exported files.
 
-You should put folders `help`, `generators`, `locale` and `images` into `afce.app/Contents/MacOS`. To make a complete bundle run `macdeployqt afce.app`. This will populate the bundle with required files.
+For client setup and a first prompt see [MCP.md](mcp/MCP.md).
+
+## Linux
+
+The original qmake install targets remain available. Linux packaging and MCP installation are outside the tested release matrix. With Qt 5.15 development packages and qttools5-dev-tools, run `python3 tools/fetch_parsers.py`, `qmake afce.pro`, `make` and optionally `make install INSTALL_ROOT=/path/to/staging`. You may also open afce.pro in Qt Creator after fetching the parsers.

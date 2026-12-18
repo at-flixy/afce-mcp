@@ -19,8 +19,10 @@ try {
             if ($LASTEXITCODE) { throw "Compilation failed for $name" }
             if ($name -eq "tests") {
                 Copy-Item -LiteralPath locale,../../generators,../../help -Destination release -Recurse -Force
-                & ./release/afce_tests.exe
-                if ($LASTEXITCODE) { throw "Qt tests failed" }
+                & ./release/afce_tests.exe -o qt-tests.txt,txt
+                $failed = $LASTEXITCODE
+                Get-Content -LiteralPath qt-tests.txt -Encoding UTF8
+                if ($failed) { throw "Qt tests failed" }
             }
         } finally { Pop-Location }
     }

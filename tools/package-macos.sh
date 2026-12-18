@@ -14,7 +14,7 @@ bundle="$root/outputs/AFCE-MCP"
 archive="$root/outputs/AFCE-MCP-macOS-$arch.zip"
 app="$bundle/afce.app"
 bin="$app/Contents/MacOS"
-plugins="$app/Contents/PlugIns/platforms"
+plugins="$app/Contents/PlugIns"
 if [[ -e "$bundle" ]]; then
     echo "Move the previous $bundle before packaging a new release." >&2
     exit 1
@@ -41,27 +41,47 @@ test -s "$app/Contents/Resources/locale/afce_ru_RU.qm"
 test -s "$app/Contents/Resources/help/en_US/index.html"
 test -s "$app/Contents/Resources/generators/cpp.json"
 
-# Qt 5 macdeployqt only selects Cocoa. Include offscreen before scanning
-# dependencies so the headless helper also uses the private frameworks.
-mkdir -p "$plugins"
-cp "$(qmake -query QT_INSTALL_PLUGINS)/platforms/libqoffscreen.dylib" "$plugins/"
-macdeployqt "$app" "-executable=$bin/afce-render" -no-strip
-test -s "$plugins/libqcocoa.dylib"
-test -s "$app/Contents/Resources/qt.conf"
+# Include only the plug-ins used by the editor and the offscreen renderer.
+# Auto-discovery brings in Homebrew's entire virtual keyboard and QML stack.
+plugin_root="$(qmake -query QT_INSTALL_PLUGINS)"
+deploy=("-executable=$bin/afce-render")
+for plugin in platforms/libqcocoa platforms/libqoffscreen styles/libqmacstyle \
+              iconengines/libqsvgicon imageformats/libq{svg,ico,jpeg,gif} \
+              printsupport/libcocoaprintersupport; do
+    src="$plugin_root/$plugin.dylib"
+    if [[ ! -f "$src" ]]; then
+        case "$plugin" in styles/*|printsupport/*) continue ;; esac
+        echo "Missing Qt plug-in $plugin" >&2; exit 1
+    fi
+    dst="$plugins/$plugin.dylib"
+    mkdir -p "$(dirname "$dst")"
+    cp "$src" "$dst"
+    chmod u+w "$dst"
+    # Homebrew embeds an absolute LC_ID_DYLIB even on dynamically loaded plug-ins.
+    if [[ -n "$(otool -D "$dst" | sed -n '2p')" ]]; then
+        install_name_tool -id "@rpath/$plugin.dylib" "$dst"
+    fi
+    deploy+=("-executable=$dst")
+done
+macdeployqt "$app" "${deploy[@]}" -no-plugins -no-strip
+printf '[Paths]\nPlugins = PlugIns\n' > "$app/Contents/Resources/qt.conf"
 
 # A development machine with Homebrew installed can hide missing dependencies.
 # Check every executable, framework, plug-in and transitive dylib before shipping.
+external="$build/external.txt"
+: > "$external"
 find "$app/Contents" -type f -print0 | while IFS= read -r -d '' file; do
     if [[ "$(file -b "$file")" != *Mach-O* ]]; then continue; fi
     lipo "$file" -verify_arch "$arch"
     otool -L "$file" | awk 'NR > 1 && $1 ~ /^\// && $1 !~ /^\/(usr\/lib|System\/Library)\// {
-        print "Unbundled dependency in", binary, $1 > "/dev/stderr"; exit 1
-    }' binary="$file"
+        print "Unbundled dependency in", binary, $1
+    }' binary="$file" >> "$external"
     otool -l "$file" | awk '
         $2 == "LC_VERSION_MIN_MACOSX" { old = 1 }
         $1 == "minos" || (old && $1 == "version") { print binary, "requires macOS", $2; old = 0 }
     ' binary="$(basename "$file")"
 done
+if [[ -s "$external" ]]; then cat "$external" >&2; exit 1; fi
 
 # Re-sign from the inside out after macdeployqt has changed Mach-O load commands.
 # This is a local ad hoc signature, without a Developer ID or notarization.

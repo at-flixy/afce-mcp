@@ -48,7 +48,7 @@ def install_bundle() -> None:
     if not PYTHON.is_file():
         subprocess.run([sys.executable, "-I", "-m", "venv", TOOL / "venv"], check=True)
     subprocess.run([PYTHON, "-I", "-m", "pip", "install", "--disable-pip-version-check",
-                    "--quiet", "-r", BUNDLE / "requirements.txt"], check=True)
+                    "--prefer-binary", "--quiet", "-r", BUNDLE / "requirements.txt"], check=True)
 
     APP.mkdir(parents=True, exist_ok=True)
     if BUNDLE != APP:

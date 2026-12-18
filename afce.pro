@@ -1,7 +1,7 @@
 TEMPLATE = app
 TARGET = afce
 include(parsers.pri)
-VERSION = 0.9.9-alpha
+VERSION = 1.0.0
 
   system(echo $$VERSION > version.txt)
 
