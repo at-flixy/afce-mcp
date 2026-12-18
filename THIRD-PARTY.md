@@ -6,8 +6,8 @@ AFCE MCP extends [Algorithm Flowchart Editor by Victor Zinkevich and contributor
 
 The application dynamically links Qt 5.15 (The Qt Company Ltd and other contributors) under the GNU Lesser General Public License v3. The license texts are in [licenses/Qt-LGPL-3.0.txt](licenses/Qt-LGPL-3.0.txt) and [LICENSE](LICENSE). Compatible replacements of the shared Qt libraries can be used. The application may be rebuilt against modified Qt libraries. See BUILDING.md in the source tree.
 
-* Windows packages use the official MinGW build of Qt 5.15.2. [Qt 5.15.2 source archive, including third-party code and notices](https://download.qt.io/archive/qt/5.15/5.15.2/single/qt-everywhere-src-5.15.2.tar.xz).
-* macOS packages use the Homebrew [qt@5 formula](https://formulae.brew.sh/formula/qt@5). See the corresponding release for the formula, Qt version and bundled dependencies. Qt source releases are in the [Qt 5.15 archive](https://download.qt.io/archive/qt/5.15/). The macOS bundle uses a local signature. After replacing libraries, sign the modified application again.
+* Windows and Intel macOS packages use Qt 5.15.2 (MinGW and Clang respectively). [Qt 5.15.2 source archive, including third-party code and notices](https://download.qt.io/archive/qt/5.15/5.15.2/single/qt-everywhere-src-5.15.2.tar.xz).
+* Apple Silicon packages use the Homebrew [qt@5 formula](https://formulae.brew.sh/formula/qt@5). See licenses/Homebrew for the formula, Qt version and bundled dependencies. Qt source releases are in the [Qt 5.15 archive](https://download.qt.io/archive/qt/5.15/). Both macOS bundles use a local signature. After replacing libraries, sign the modified application again.
 
 ## Parser
 

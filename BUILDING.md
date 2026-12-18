@@ -28,11 +28,27 @@ Expand-Archive outputs/AFCE-MCP-Windows-x64.zip ".local/Extracted package"
 
 ## macOS
 
-Use a native Terminal on macOS 15, Xcode with the macOS SDK selected, Python 3.12 and Homebrew. Install [Qt 5.15](https://formulae.brew.sh/formula/qt@5) or use a compatible Qt 5.15 installation containing qmake, lrelease, the offscreen platform plug-in and macdeployqt. The Homebrew formula is deprecated. Building with Qt 6 is currently unsupported.
+Use a native Terminal on macOS 15, Xcode with the macOS SDK selected, and Python 3.12. Install Qt for your architecture or use a compatible Qt 5.15 installation containing qmake, lrelease, the offscreen platform plug-in and macdeployqt. The [Homebrew Qt 5 formula](https://formulae.brew.sh/formula/qt@5) is deprecated. Building with Qt 6 is currently unsupported.
+
+Apple Silicon
 
 ```bash
 brew install qt@5
 export PATH="$(brew --prefix qt@5)/bin:$PATH"
+```
+
+Intel (from the checkout root)
+
+```bash
+python3 -m venv .local/aqt
+.local/aqt/bin/python -m pip install aqtinstall==3.3.0
+.local/aqt/bin/python -m aqt install-qt mac desktop 5.15.2 clang_64 -O .local/Qt --archives qtbase qtsvg qttools qttranslations qtmacextras
+export PATH="$PWD/.local/Qt/5.15.2/clang_64/bin:$PATH"
+```
+
+Build and extract on either architecture
+
+```bash
 qmake -v
 python3 tools/fetch_parsers.py
 bash tools/package-macos.sh

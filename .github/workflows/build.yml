@@ -55,8 +55,15 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_ANALYTICS: "1"
         run: |
-          brew install qt@5
-          export PATH="$(brew --prefix qt@5)/bin:$PATH"
+          if [[ "$(uname -m)" == x86_64 ]]; then
+            # Homebrew no longer ships Intel bottles for several Qt dependencies.
+            python -m pip install aqtinstall==3.3.0
+            python -m aqt install-qt mac desktop 5.15.2 clang_64 -O "$RUNNER_TEMP/Qt" --archives qtbase qtsvg qttools qttranslations qtmacextras
+            export PATH="$RUNNER_TEMP/Qt/5.15.2/clang_64/bin:$PATH"
+          else
+            brew install qt@5
+            export PATH="$(brew --prefix qt@5)/bin:$PATH"
+          fi
           qmake -v
           python3 tools/fetch_parsers.py
           bash tools/package-macos.sh
