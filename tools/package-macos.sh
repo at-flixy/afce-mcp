@@ -66,25 +66,19 @@ done
 macdeployqt "$app" "${deploy[@]}" -no-plugins -no-strip
 printf '[Paths]\nPlugins = PlugIns\n' > "$app/Contents/Resources/qt.conf"
 
-# macdeployqt can treat extra executables as siblings of the main binary.
-# Our plug-ins live one directory deeper. Resolve their load commands against
-# the shipped Frameworks folder, independent of the host's Qt search paths.
-for dylib in "$plugins"/*/*.dylib; do
-    echo "Checking $(basename "$dylib")"
-    otool -L "$dylib"
-    while read -r dep; do
-        case "$dep" in
-            */Frameworks/*) relative="${dep#*/Frameworks/}" ;;
-            @rpath/*) relative="${dep#@rpath/}" ;;
-            *) continue ;;
-        esac
-        [[ -f "$app/Contents/Frameworks/$relative" ]] || continue
-        target="@executable_path/../Frameworks/$relative"
-        if [[ "$dep" != "$target" ]]; then
-            install_name_tool -change "$dep" "$target" "$dylib"
-        fi
-    done < <(otool -L "$dylib" | awk 'NR > 1 && $1 ~ /^@/ {print $1}')
-done
+# The Homebrew Brotli decoder names its sibling via @rpath. Qt 5's
+# macdeployqt follows the decoder but can miss that indirect dependency.
+frameworks="$app/Contents/Frameworks"
+decoder="$frameworks/libbrotlidec.1.dylib"
+common=libbrotlicommon.1.dylib
+if [[ -f "$decoder" ]] && otool -L "$decoder" | grep -Fq "@rpath/$common"; then
+    if [[ ! -f "$frameworks/$common" ]]; then
+        cp -L "$(brew --prefix brotli)/lib/$common" "$frameworks/"
+    fi
+    chmod u+w "$decoder" "$frameworks/$common"
+    install_name_tool -change "@rpath/$common" "@loader_path/$common" "$decoder"
+    install_name_tool -id "@rpath/$common" "$frameworks/$common"
+fi
 
 # A development machine with Homebrew installed can hide missing dependencies.
 # Check every executable, framework, plug-in and transitive dylib before shipping.
@@ -93,6 +87,17 @@ external="$build/external.txt"
 find "$app/Contents" -type f -print0 | while IFS= read -r -d '' file; do
     if [[ "$(file -b "$file")" != *Mach-O* ]]; then continue; fi
     lipo "$file" -verify_arch "$arch"
+    while read -r ref; do
+        case "$ref" in
+            @rpath/*) location="$frameworks/${ref#@rpath/}" ;;
+            @executable_path/*) location="$bin/${ref#@executable_path/}" ;;
+            @loader_path/*) location="$(dirname "$file")/${ref#@loader_path/}" ;;
+            *) continue ;;
+        esac
+        if [[ ! -f "$location" ]]; then
+            echo "Unresolved dependency in $file: $ref" >> "$external"
+        fi
+    done < <(otool -L "$file" | awk -v self="$(otool -D "$file" | sed -n '2p')" 'NR > 1 && $1 != self {print $1}')
     otool -L "$file" | awk 'NR > 1 && $1 ~ /^\// && $1 !~ /^\/(usr\/lib|System\/Library)\// {
         print "Unbundled dependency in", binary, $1
     }' binary="$file" >> "$external"
