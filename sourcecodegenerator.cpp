@@ -64,6 +64,22 @@ QString SourceCodeGenerator::processElement(const QDomNode &element, int level) 
         tpl = sp+obj.value("template").toString();
     }
 
+    // Imported blocks may have an arbitrary loop header or a complete I/O
+    // expression. Preserve them verbatim, including commas inside strings.
+    const auto el = element.toElement();
+    const auto language = rule.object().value("name").toObject().value("en_US").toString();
+    const bool python = language == "Python";
+    if (el.hasAttribute("literal"))
+        return sp + el.attribute("vars") + (python ? "" : ";");
+    if (el.tagName() == "for" && el.hasAttribute("header"))
+        tpl = sp + (python ? "for %header%:%branch1%" : "for (%header%) {%branch1%\n}");
+    if (el.tagName() == "algorithm" && el.hasAttribute("signature")) {
+        const QString lang = el.attribute("language");
+        if ((lang == "cpp" && language == "C++") || (lang == "py" && python) ||
+            (lang == "js" && language.contains("JavaScript")))
+            tpl = python ? "%signature%%branch1%" : "%signature% {%branch1%\n}";
+    }
+
     for(int i = 0; i < element.attributes().size(); ++i) {
        if(obj.contains("list")) {
            QJsonArray list = obj["list"].toArray();

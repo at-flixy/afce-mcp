@@ -59,6 +59,21 @@ class QBlock : public QObject
   Q_OBJECT
   private:
     QFlowChart *fFlowChart;
+    // Next follows the central line. Other exits bypass following statements.
+    enum Exit {
+        Next = 1, Break = 2, Continue = 4,
+        ReturnLeft = 8, ReturnRight = 16, ReturnLink = 32,
+        SideReturns = ReturnLeft | ReturnRight
+    };
+    Exit returnExit() const;
+    void drawReturnLines(QPainter *canvas, double mergeY) const;
+    int exits;
+    int loopNumber;
+    QSizeF shapeSize;
+    QString caption;
+    void place(double ox, double oy, int &nextLoop, int enclosingLoop);
+    QString captionText() const;
+    bool isLoop() const;
 
   public:
     QBlock();
@@ -113,7 +128,7 @@ class QFlowChart : public QWidget
 
   private:
     QBlock *fRoot;
-    QBlock *fActiveBlock;
+    QPointer<QBlock> fActiveBlock;
     double fZoom;
     int fStatus;
     virtual QSize sizeHint() const;

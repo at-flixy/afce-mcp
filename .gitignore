@@ -2,3 +2,17 @@ afce.pro.user
 *.qm
 *.bak
 *.orig
+/.local/
+/.deps/
+/outputs/
+/aqtinstall.log
+__pycache__/
+/build/
+/release/
+/debug/
+/Makefile*
+/.qmake.stash
+.DS_Store
+/.venv/
+/.env
+*.app/

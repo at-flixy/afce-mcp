@@ -1,36 +1,84 @@
 How to build AFCE?
 ==================
 
-AFCE can be built for Microsoft Windows, GNU/Linux or MacOS X. Generally it uses Qt Library (http://qt-project.org).
-You can use Qt 4 or Qt 5.
+This edition was tested on Windows x64 with Qt 5.15.2, qmake and MinGW.
+The original Linux and macOS instructions below are unverified for the importer.
 
-General pre-requirements
------------------------
-* GCC >= 4.7 (Windows: mingw-gcc)
-* Make (Windows: mingw-make)
-* Qt 4 or Qt 5
+Requirements
+------------
+* C++14 and C11 compilers, make
+* Qt 5.15 including QtGui, QtSvg, QtXml, QtWidgets, QtPrintSupport and lrelease
+* Python 3.9+ at build time. Run `python tools/fetch_parsers.py` in
+  the source root before qmake. It downloads and verifies four pinned
+  source archives under .deps. A populated .deps can be reused offline.
+  The application runs without Python or network access.
 
+Windows x64
+-----------
+Use a Qt 5.15 MinGW x64 environment with qmake, g++ and mingw32-make on PATH.
+In PowerShell at the root of this checkout, run
 
-Qt configuration in Linux
--------------------------
-AFCE uses following modules: QtGui, QtSvg, QtXml, QtWidgets, QtPrintSupport. To build AFCE you should to install corresponding "-devel" packages. To compile translations AFCE uses lupdate and lrelease tools. Therefore it may require additional packages, for example, 'qttools5'.
+    python tools/fetch_parsers.py
+    New-Item -ItemType Directory -Force .local/build
+    Push-Location .local/build
+    qmake ../../afce.pro CONFIG+=release
+    mingw32-make -j4 -f Makefile.Release
+    Pop-Location
+    ./tools/package.ps1
+    ./outputs/AFCE/afce.exe
 
-Building in Windows
--------------------
-* Download sources from https://github.com/viktor-zin/afce/archive/master.zip
-* Unpack master.zip to current folder
-* `cd afce-master`
-* `mkdir build`
-* To run Qt tools it needs Qt 'bin' directories to be in PATH. For example:
-* `set PATH=C:\Qt\5.2.1\mingw48_32\bin;C:\Qt/Tools/mingw48_32\bin;%PATH%`
-* `qmake ..\afce.pro`
-* `mingw32-make -f MakeFile.Release`
+The packaging script creates outputs/AFCE-Windows-x64.zip and copies the
+runtime libraries, translations, generators, help, licenses and examples.
+Use an empty output directory for a new distribution.
+
+Tests
+-----
+With QtTest installed, from the same source root, run
+
+    Push-Location .local/build
+    qmake ../../afce.pro CONFIG+=release CONFIG+=afce_tests
+    mingw32-make -j4 -f Makefile.Release
+    Copy-Item -LiteralPath locale,../../generators,../../help -Destination release -Recurse -Force
+    ./release/afce_tests.exe
+    Pop-Location
+
+Set AFCE_CAPTURE_DIR to capture the test screenshots, SVG and AFC file.
+The clipboard shortcut test uses a separate Qt offscreen process. Ensure
+the qoffscreen platform plugin is available in the Qt development kit.
+Run qmake again without CONFIG+=afce_tests to return to the app target.
+
+Local MCP server for Codex
+--------------------------
+After the Windows x64 desktop build and packaging, use the same Qt 5.15
+environment and the same .deps to build the console helper and bundle.
+
+    New-Item -ItemType Directory -Force .local/native
+    Push-Location .local/native
+    qmake ../../native/afce-render.pro CONFIG+=release
+    mingw32-make -j4 -f Makefile.Release
+    Pop-Location
+    ./tools/package-mcp.ps1
+
+The native process handles one JSON request from stdin and exits. The
+Python MCP service runs over stdio and uses that process for all parsing
+and drawing. The file outputs/AFCE-MCP-Windows-x64.zip contains both
+the editor and the service. Follow [mcp/MCP.md](mcp/MCP.md) to register it.
+
+To run local integration tests without changing any Codex settings, use
+Python 3.12 in a throwaway environment and the packaged application.
+
+    python -m venv .local/mcp-tests
+    ./.local/mcp-tests/Scripts/python.exe -m pip install -r mcp/requirements.txt
+    ./.local/mcp-tests/Scripts/python.exe -I -X utf8 tests/mcp_test.py --bundle outputs/AFCE-MCP
+
+The suite calls the server with an SDK client. It checks the ten read-only
+cases in tests/mcp-evaluation.xml, pagination, partial success, invalid
+inputs, output formats and non-execution of supplied code.
 
 Building in Linux
 -----------------
-* Download sources from https://github.com/viktor-zin/afce/archive/master.zip
-* Unpack master.zip to current folder
-* `cd afce-master`
+* Install Qt 5.15 development packages and qttools5-dev-tools.
+* Run `python3 tools/fetch_parsers.py` in the source root.
 * `qmake` (or `qmake afce.pro`)
 * `make`
 

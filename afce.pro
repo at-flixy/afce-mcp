@@ -1,5 +1,6 @@
 TEMPLATE = app
 TARGET = afce
+include(parsers.pri)
 VERSION = 0.9.9-alpha
 
   system(echo $$VERSION > version.txt)
@@ -48,29 +49,17 @@ QT_QM = $$[QT_INSTALL_TRANSLATIONS]/qt_ru.qm \
         $$[QT_INSTALL_TRANSLATIONS]/qtmultimedia_uk.qm \
         $$[QT_INSTALL_TRANSLATIONS]/qtxmlpatterns_uk.qm
 
-win32 {
-    for(qm, QT_QM) {
-        system(copy /Y $$replace(qm, /, \\) $$replace(_PRO_FILE_PWD_, /, \\)\\locale\\)
-    }
-
-}
-!win32 {
-    system(cp -f $$QT_QM locale/)
+mkpath($$OUT_PWD/locale)
+for(qm, QT_QM) {
+    exists($$qm): system($$QMAKE_COPY $$shell_quote($$shell_path($$qm)) $$shell_quote($$shell_path($$OUT_PWD/locale)))
 }
 
-macx {
-    QMAKE_MAC_SDK = macosx10.9
+macx:!contains(CONFIG, afce_tests) {
+    # Use the active Xcode SDK and the Info.plist supplied by qmake.
     ICON = afce.icns
-    QMAKE_INFO_PLIST = myInfo.plist
-    QMAKE_POST_LINK = mkdir -p afce.app/Contents/MacOS/locale & \
-                      cp -R locale/*.qm afce.app/Contents/MacOS/locale/ & \
-                      cp -R $$QT_QM afce.app/Contents/MacOS/locale/ & \
-                      mkdir -p afce.app/Contents/MacOS/help & \
-                      cp -R $${PWD}/help afce.app/Contents/MacOS \
-                      mkdir -p afce.app/Contents/MacOS/images & \
-                      cp -R $${PWD}/images afce.app/Contents/MacOS \
-                      mkdir -p afce.app/Contents/MacOS/generators & \
-                      cp -R $${PWD}/generators afce.app/Contents/MacOS
+    QMAKE_TARGET_BUNDLE_PREFIX = io.github.at-flixy
+    QMAKE_POST_LINK = mkdir -p afce.app/Contents/Resources && \
+                      cp -R locale $$shell_quote($$PWD/help) $$shell_quote($$PWD/generators) afce.app/Contents/Resources/
 }
 
 
@@ -94,7 +83,7 @@ unix:!mac {
     DEFINES += PROGRAM_DATA_DIR=\\\"$$PREFIX/share/afce/\\\"
     target.path = $$PREFIX/bin/
     locale.path = $$PREFIX/share/afce/locale/
-    locale.files = locale/*.qm
+    locale.files = $$OUT_PWD/locale/*.qm
     INSTALLS += target \
         locale
     pixmaps.path = $$PREFIX/share/pixmaps
@@ -118,7 +107,18 @@ unix:!mac {
 }
 DEFINES += PROGRAM_VERSION=\\\"$$VERSION\\\"
 
-SOURCES += main.cpp \
+contains(CONFIG, afce_tests) {
+    TARGET = afce_tests
+    QT += testlib
+    CONFIG += console
+    macx:CONFIG -= app_bundle
+    SOURCES += tests/import_test.cpp
+} else {
+    SOURCES += main.cpp
+}
+
+SOURCES += codeimport.cpp \
+    importdialog.cpp \
     mainwindow.cpp \
     thelpwindow.cpp \
     zvflowchart.cpp \
@@ -126,6 +126,9 @@ SOURCES += main.cpp \
     sourcecodegenerator.cpp
 
 HEADERS += mainwindow.h \
+    afcepaths.h \
+    codeimport.h \
+    importdialog.h \
     thelpwindow.h \
     zvflowchart.h \
     qflowchartstyle.h \
@@ -138,30 +141,15 @@ TRANSLATIONS += locale/afce_en_US.ts \
     locale/afce_uk_UA.ts
 
 
-# This makes qmake generate translations
+# Compile translations next to the application, including shadow builds.
 
-win32:# Windows doesn't seem to have *-qt4 symlinks
 isEmpty(QMAKE_LRELEASE):QMAKE_LRELEASE = $$[QT_INSTALL_BINS]/lrelease
 
-# The *.qm files might not exist when qmake is run for the first time,
-# causing the standard install rule to be ignored, and no translations
-# will be installed. With this, we create the qm files during qmake run.
-!win32 {
-  system($${QMAKE_LRELEASE} -silent $${_PRO_FILE_} 2> /dev/null)
-}
-win32 {
-  system($$[QT_INSTALL_BINS]\\lrelease.exe $${_PRO_FILE_})
-}
-
-
 updateqm.input = TRANSLATIONS
-updateqm.output = locale/${QMAKE_FILE_BASE}.qm
+updateqm.output = $$OUT_PWD/locale/${QMAKE_FILE_BASE}.qm
 updateqm.commands = $$QMAKE_LRELEASE \
     ${QMAKE_FILE_IN} \
     -qm \
     ${QMAKE_FILE_OUT}
-updateqm.CONFIG += no_link
+updateqm.CONFIG += no_link target_predeps
 QMAKE_EXTRA_COMPILERS += updateqm
-TS_OUT = $$TRANSLATIONS
-TS_OUT ~= s/.ts/.qm/g
-PRE_TARGETDEPS += $$TS_OUT

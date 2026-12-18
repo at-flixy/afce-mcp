@@ -18,20 +18,24 @@
 #include <QDomDocument>
 #include <QApplication>
 
-QFlowChart::QFlowChart(QWidget *pObj /* = 0 */) : QWidget(pObj), fZoom(1)
+QFlowChart::QFlowChart(QWidget *pObj /* = 0 */)
+    : QWidget(pObj), fZoom(1), fMultiInsert(false)
 {
+  fStyle.setNormalBackground(palette().color(QPalette::Base));
+  fStyle.setNormalForeground(palette().color(QPalette::Text));
+  fStyle.setSelectedBackground(palette().color(QPalette::Highlight));
+  fStyle.setSelectedForeground(palette().color(QPalette::HighlightedText));
   fBuffer = QString();
   fTargetPoint = QInsertionPoint();
   fStatus = Display;
   fRoot = new QBlock();
   root()->setFlowChart(this);
   clear();
-  setZoom(1);
 }
 
 QFlowChart::~QFlowChart()
 {
-  clear();
+  delete fRoot;
 }
 
 void QFlowChart::makeUndo()
@@ -61,7 +65,8 @@ bool QFlowChart::canPaste() const
 
 void QFlowChart::makeChanged()
 {
-  emit changed();
+  // The user may have edited a caption or changed a jump.
+  realignObjects();
 }
 
 void QFlowChart::undo()
@@ -72,8 +77,7 @@ void QFlowChart::undo()
     redoStack.push(state);
     state = undoStack.pop();
     fromString(state);
-    deselectAll();
-    emit changed();
+    emit modified();
   }
 }
 
@@ -86,15 +90,14 @@ void QFlowChart::redo()
     undoStack.push(state);
     state = redoStack.pop();
     fromString(state);
-    deselectAll();
-    emit changed();
+    emit modified();
   }
 }
 
 
 void QFlowChart::clear()
 {
-    deselectAll();
+    fActiveBlock = 0;
     root()->clear();
     root()->attributes.clear();
     root()->setType("algorithm");
@@ -104,15 +107,7 @@ void QFlowChart::clear()
     root()->append(branch);
     branch->setFlowChart(root()->flowChart());
 
-//    fDocument->clear();
-//    QDomProcessingInstruction xml = fDocument->createProcessingInstruction("xml", "version=\"1.0\" encoding=\"utf-8\" stand-alone=\"yes\"");
-//    fDocument->appendChild(xml);
-
-//    QDomElement fRoot = fDocument->createElement("algorithm");
-//    fDocument->appendChild(fRoot);
-//    QDomElement branch = fDocument->createElement("branch");
-//    fRoot.appendChild(branch);
-    emit changed();
+    realignObjects();
 }
 
 void QFlowChart::selectAll()
@@ -185,13 +180,9 @@ QBlock * QFlowChart::activeBlock() const
 
 void QFlowChart::setZoom(const double aZoom)
 {
+  if (!(aZoom > 0) || !qIsFinite(aZoom)) return;
   fZoom = aZoom;
   realignObjects();
-  if (status() == Insertion)
-  {
-    fTargetPoint = QInsertionPoint();
-    regeneratePoints();
-  }
   emit zoomChanged(aZoom);
 }
 
@@ -231,7 +222,11 @@ void QFlowChart::realignObjects()
     makeBackwardCompatibility();
     root()->adjustSize(zoom());
     root()->adjustPosition(0,0);
-    resize(root()->width, root()->height);
+    resize(qCeil(root()->width), qCeil(root()->height));
+    fTargetPoint = QInsertionPoint();
+    insertionPoints.clear();
+    if (status() == Insertion)
+      regeneratePoints();
     emit changed();
     update();
   }
@@ -310,10 +305,8 @@ void QFlowChart::mousePressEvent(QMouseEvent *pEvent)
         {
           makeUndo();
           branch->insertXmlTree(ip.index(), algorithm);
-          realignObjects();
-          regeneratePoints();
           fActiveBlock = 0;
-          emit changed();
+          realignObjects();
         }
       }
     }
@@ -468,11 +461,11 @@ QString QFlowChart::toString()
 void QFlowChart::fromString(const QString & str)
 {
   QDomDocument doc;
-  if(doc.setContent(str, false))
+  if (doc.setContent(str, false) && !doc.firstChildElement("algorithm").firstChildElement("branch").isNull())
   {
+    fActiveBlock = 0;
     root()->setXmlNode(doc.firstChildElement("algorithm"));
     realignObjects();
-    emit changed();
   }
 }
 
@@ -490,7 +483,7 @@ void QFlowChart::drawRightArrow(QPainter *canvas, const QPointF & aPoint, const 
 /******************************** QBlock ***********************************/
 
 
-QBlock::QBlock()
+QBlock::QBlock() : exits(Next), loopNumber(0)
 {
   parent = 0;
   isBranch = false;
@@ -508,7 +501,7 @@ QBlock::QBlock()
   rightMargin = 0;
 }
 
-QBlock::QBlock(const QString &aType)
+QBlock::QBlock(const QString &aType) : exits(Next), loopNumber(0)
 {
     parent = 0;
     isBranch = false;
@@ -531,10 +524,8 @@ QBlock::QBlock(const QString &aType)
 QBlock::~QBlock()
 {
   if(parent != 0)
-  {
     parent->remove(this);
-    clear();
-  }
+  clear();
 }
 
 void QBlock::makeBackwardCompatibility() {
@@ -655,7 +646,9 @@ void QBlock::clear()
 {
   while(!items.isEmpty())
   {
-    deleteObject(0);
+    QBlock *child = items.takeLast();
+    child->parent = 0;
+    delete child;
   }
   QString currentType = type();
   attributes.clear();
@@ -663,435 +656,466 @@ void QBlock::clear()
   items.clear();
 }
 
-void QBlock::adjustSize(const double aZoom)
+namespace {
+
+QFont chartFont()
 {
-  double clientWidth = 0, clientHeight = 0;
+  QFont font("Tahoma");
+  font.setPixelSize(13);
+  return font;
+}
+
+// Wrap once at 100% so scrolling, zoom, SVG and print use identical line breaks.
+// Keep the original text in attributes for editing, saving and code generation.
+QSizeF wrapCaption(QString &text, qreal limit)
+{
+  QFont font = chartFont();
+  QFontMetricsF metrics(font);
+  QTextOption option;
+  option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+  qreal width = 0;
+  QStringList lines;
+  const QStringList paragraphs = text.split('\n');
+  for (const QString &paragraph : paragraphs)
+  {
+    QTextLayout layout(paragraph, font);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    for (QTextLine line = layout.createLine(); line.isValid(); line = layout.createLine())
+    {
+      line.setLineWidth(limit);
+      width = qMax(width, line.naturalTextWidth());
+      lines.append(paragraph.mid(line.textStart(), line.textLength()).trimmed());
+    }
+    layout.endLayout();
+  }
+  text = lines.join("\n");
+  return QSizeF(qCeil(width), qCeil(qMax(metrics.height(), metrics.lineSpacing())) * lines.size());
+}
+
+} // namespace
+
+bool QBlock::isLoop() const
+{
+  return type() == "for" || type() == "pre" || type() == "post";
+}
+
+QString QBlock::captionText() const
+{
+  if (type() == "assign")
+    return QString("%1 := %2").arg(attributes.value("dest"), attributes.value("src"));
+  if (type() == "io" || type() == "ou")
+  {
+    const QString vars = attributes.value("vars");
+    return attributes.value("literal") == "1" ? vars : vars.split(',').join(", ");
+  }
+  if (type() == "for")
+    return attributes.value("header", QString("%1 := %2...%3").arg(
+        attributes.value("var"), attributes.value("from"), attributes.value("to")));
+  if (type() == "if" || type() == "pre" || type() == "post")
+    return attributes.value("cond") + "?";
+  return attributes.value("text");
+}
+
+QBlock::Exit QBlock::returnExit() const
+{
+  // A final return has the same destination as normal completion. Its path
+  // can use every enclosing decision's ordinary merge on the way to END.
+  bool final = true, leftClear = true, rightClear = true;
+  for (const QBlock *child = this; child->parent; child = child->parent)
+  {
+    const QBlock *outer = child->parent;
+    if (outer->isLoop()) return ReturnLink;
+    if (outer->isBranch && outer->items.last() != child) final = false;
+    if (outer->type() == "if")
+    {
+      leftClear &= outer->items.first() == child;
+      rightClear &= outer->items.last() == child;
+    }
+  }
+  if (final) return Next;
+  // Only take a side route if it cannot cross another branch or loop.
+  if (leftClear) return ReturnLeft;
+  if (rightClear) return ReturnRight;
+  return ReturnLink;
+}
+
+void QBlock::adjustSize(const double z)
+{
+  double contentWidth = 0, contentHeight = 0;
+  exits = Next;
+  for (QBlock *child : items)
+  {
+    child->adjustSize(z);
+    if (isBranch)
+    {
+      contentWidth = qMax(contentWidth, child->width);
+      contentHeight += child->height;
+      // Only the paths that still fall through can reach the next statement.
+      if (exits & Next)
+        exits = (exits & ~Next) | child->exits;
+    }
+    else
+    {
+      contentWidth += child->width;
+      contentHeight = qMax(contentHeight, child->height);
+    }
+  }
+
   if (isBranch)
   {
-    for (int i = 0; i < items.size(); ++i)
-    {
-      item(i)->adjustSize(aZoom);
-      if (clientWidth < item(i)->width) clientWidth = item(i)->width;
-      clientHeight += item(i)->height;
-    }
-    double minWidth = 180 * aZoom;
-    double minHeight = 16 * aZoom;
-    if (clientHeight < minHeight) clientHeight = minHeight;
-    if (clientWidth < minWidth) clientWidth = minWidth;
-    height = clientHeight;
-    width = clientWidth;
+    width = qMax(180 * z, contentWidth);
+    height = qMax(16 * z, contentHeight);
+    return;
+  }
 
+  leftMargin = rightMargin = 10 * z;
+  if (type() == "algorithm" && items.size() == 1)
+  {
+    topMargin = 42 * z;
+    const int paths = item(0)->exits;
+    if (paths & SideReturns) leftMargin = rightMargin = 22 * z;
+    bottomMargin = (56 + (paths & SideReturns ? 16 : 0) + (paths & ReturnLink ? 44 : 0)) * z;
   }
   else
   {
-    for (int i = 0; i < items.size(); ++i)
+    const bool decision = type() == "if" || type() == "pre" || type() == "post";
+    const bool io = type() == "io" || type() == "ou";
+    caption = captionText();
+    const QSizeF label = wrapCaption(caption, decision ? 152 : 228);
+    // A diamond contains an axis-aligned rectangle half its width and height.
+    const double pad = type() == "for" ? 68 : (io ? 72 : 24);
+    shapeSize = QSizeF(qMax(120.0, label.width() * (decision ? 2 : 1) + pad),
+                       qMax(60.0, label.height() * (decision ? 2 : 1) + 16)) * z;
+    if (type() == "if" && items.size() == 2)
     {
-
-      item(i)->adjustSize(aZoom);
-      if (clientHeight < item(i)->height) clientHeight = item(i)->height;
-      clientWidth += item(i)->width;
+      exits = item(0)->exits | item(1)->exits;
+      topMargin = shapeSize.height() + 36 * z;
+      bottomMargin = (exits & Next ? 20 : 4) * z;
+      // The opposite branch's width determines the spacing to each elbow.
+      const double smaller = qMin(item(0)->width, item(1)->width);
+      contentWidth += qMax(0.0, shapeSize.width() + 72 * z - smaller);
     }
-    /* поля по умолчанию */
-    topMargin = 60 * aZoom;
-    bottomMargin = 60 * aZoom;
-    leftMargin = 10 * aZoom;
-    rightMargin = 10 * aZoom;
-    if (type() == "algorithm")
+    else if (isLoop() && items.size() == 1)
     {
-      topMargin = 40 * aZoom;
-      bottomMargin = 50 * aZoom;
+      const int paths = item(0)->exits;
+      // Leave room for both the sides of the loop and the Yes/No labels.
+      leftMargin = rightMargin = qMax(22 * z, (shapeSize.width() + 100 * z - contentWidth) / 2);
+      if (type() == "post")
+      {
+        topMargin = 16 * z;
+        if (paths & (Next | Continue))
+          bottomMargin = (paths & Continue ? 48 : 16) * z + shapeSize.height()
+              + (paths & Break ? 58 : 24) * z;
+        else
+          bottomMargin = (paths & Break ? 48 : 4) * z;
+        if (!(paths & (Next | Break | Continue))) exits = 0;
+      }
+      else
+      {
+        topMargin = shapeSize.height() + 54 * z;
+        bottomMargin = (paths & (Break | Continue) ? 76 : 38) * z;
+      }
+      exits |= paths & ReturnLink;
     }
-    else if (type() == "process" || type() == "assign")
+    else
     {
-      topMargin = 16 * aZoom;
-      bottomMargin = 10 * aZoom;
-      clientWidth = 120 * aZoom;
-      clientHeight = 60 * aZoom;
+      const QString jump = attributes.value("jump");
+      if (jump == "return") exits = returnExit();
+      if (jump == "break") exits = Break;
+      if (jump == "continue") exits = Continue;
+      topMargin = 16 * z;
+      bottomMargin = (exits == Next ? 10 : (exits & SideReturns ? 28 : 60)) * z;
+      contentWidth = shapeSize.width();
+      contentHeight = shapeSize.height();
     }
-    else if (type() == "io")
-    {
-      topMargin = 16 * aZoom;
-      bottomMargin = 10 * aZoom;
-      leftMargin = 20 * aZoom;
-      rightMargin = 20 * aZoom;
-      clientWidth = 120 * aZoom;
-      clientHeight = 60 * aZoom;
-    }
-    else if (type() == "ou")
-    {
-      topMargin = 16 * aZoom;
-      bottomMargin = 10 * aZoom;
-      leftMargin = 20 * aZoom;
-      rightMargin = 20 * aZoom;
-      clientWidth = 120 * aZoom;
-      clientHeight = 60 * aZoom;
-    }
-    else if (type() == "if")
-    {
-      topMargin = 92 * aZoom;
-      bottomMargin = 16 * aZoom;
-    }
-    else if (type() == "pre")
-    {
-      topMargin = 108 * aZoom;
-      bottomMargin = 32 * aZoom;
-    }
-    else if (type() == "post")
-    {
-      topMargin = 16 * aZoom;
-      bottomMargin = 96 * aZoom;
-    }
-    else if (type() == "for")
-    {
-      topMargin = 108 * aZoom;
-      bottomMargin = 32 * aZoom;
-    }
-
-    width = leftMargin + clientWidth + rightMargin;
-    height = topMargin + clientHeight + bottomMargin;
   }
+
+  width = leftMargin + contentWidth + rightMargin;
+  height = topMargin + contentHeight + bottomMargin;
 }
 
 void QBlock::adjustPosition(const double ox, const double oy)
 {
+  int nextLoop = 1;
+  place(ox, oy, nextLoop, 0);
+}
+
+void QBlock::place(double ox, double oy, int &nextLoop, int enclosingLoop)
+{
   x = ox;
   y = oy;
-  if (isBranch)
+  loopNumber = enclosingLoop;
+  if (isLoop() && !items.isEmpty())
+    loopNumber = (item(0)->exits & (Break | Continue)) ? nextLoop++ : 0;
+
+  double cy = y;
+  for (QBlock *child : items)
   {
-    double cy = y;
-    for (int i = 0; i < items.size(); ++i)
+    if (isBranch)
     {
-      item(i)->adjustPosition(ox + (width - item(i)->width) / 2, cy);
-      cy += item(i)->height;
+      child->place(x + (width - child->width) / 2, cy, nextLoop, loopNumber);
+      cy += child->height;
     }
-  }
-  else
-  {
-    double cx = x + leftMargin;
-    for (int i = 0; i < items.size(); ++i)
+    else
     {
-      item(i)->adjustPosition(cx, y + topMargin);
-      cx += item(i)->width;
+      const double cx = child == items.first() ? x + leftMargin : x + width - rightMargin - child->width;
+      child->place(cx, y + topMargin, nextLoop, loopNumber);
     }
   }
 }
 
-void QBlock::drawCaption(QPainter *canvas, const QRectF & rect, const double zoomFactor, const QString & text)
+void QBlock::drawCaption(QPainter *canvas, const QRectF &rect, const double z, const QString &text)
 {
-  QFont font("Sans Serif");
-  font.setPixelSize(13 * zoomFactor);
-  font = QFont(font, canvas->device());
-  QFontMetricsF fontMetrics(font);
-  QRectF textRect = fontMetrics.boundingRect(text);
-  double tx = rect.x() + rect.width() / 2 - textRect.width() / 2;
-  double ty = rect.y() + rect.height() / 2 + fontMetrics.ascent() / 2;
-  canvas->setFont(font);
-//  canvas->drawRect(tx, ty - textRect.height(), textRect.width(), textRect.height());
-  canvas->drawText(QPointF(tx, ty), text);
+  canvas->save();
+  canvas->translate(rect.center());
+  canvas->scale(z, z);
+  canvas->setFont(chartFont());
+  const QSizeF size = rect.size() / z;
+  canvas->drawText(QRectF(-size.width()/2, -size.height()/2, size.width(), size.height()),
+                   Qt::AlignCenter | Qt::TextDontClip, text);
+  canvas->restore();
+}
 
+namespace {
+
+void drawDown(QPainter *canvas, double x, double y, double end, double z)
+{
+  canvas->drawLine(QLineF(x, y, x, end));
+  QFlowChart::drawBottomArrow(canvas, QPointF(x, end), QSizeF(7 * z, 11 * z));
+}
+
+void drawTerminal(QPainter *canvas, double x, double top, double z, const QString &label)
+{
+  const QRectF oval(x - 60 * z, top, 120 * z, 30 * z);
+  canvas->drawRoundedRect(oval, 15 * z, 15 * z);
+  QBlock::drawCaption(canvas, oval, z, label);
+}
+
+void drawGuard(QPainter *canvas, const QRectF &rect, const QString &text, double z, bool hexagon)
+{
+  const double inset = hexagon ? 28 * z : rect.width() / 2;
+  const double cy = rect.center().y();
+  QPolygonF outline;
+  outline << QPointF(rect.left(), cy) << QPointF(rect.left() + inset, rect.top());
+  if (hexagon) outline << QPointF(rect.right() - inset, rect.top());
+  outline << QPointF(rect.right(), cy) << QPointF(rect.right() - inset, rect.bottom());
+  if (hexagon) outline << QPointF(rect.left() + inset, rect.bottom());
+  canvas->drawPolygon(outline);
+  QBlock::drawCaption(canvas, rect, z, text);
+}
+
+// Paired on-page connectors avoid drawing a jump through unrelated branches.
+// The loop number belongs to the innermost enclosing loop, including after edits.
+void drawConnector(QPainter *canvas, double cx, double cy, double z, const QString &label)
+{
+  const QRectF circle(cx - 17 * z, cy - 17 * z, 34 * z, 34 * z);
+  canvas->drawEllipse(circle);
+  QBlock::drawCaption(canvas, circle, z, label);
+}
+
+void drawJumpTarget(QPainter *canvas, double cx, double cy, double z, bool isBreak, int number)
+{
+  const int direction = isBreak ? 1 : -1;
+  drawConnector(canvas, cx - direction * 62 * z, cy, z, QString(isBreak ? "B%1" : "C%1").arg(number));
+  canvas->drawLine(QLineF(cx - direction * 45 * z, cy, cx, cy));
+  QFlowChart::drawRightArrow(canvas, QPointF(cx, cy), QSizeF(direction * 11 * z, 7 * z));
+}
+
+} // namespace
+
+void QBlock::drawReturnLines(QPainter *canvas, double mergeY) const
+{
+  // Called on the algorithm after the children have painted their backgrounds.
+  // All early returns on one side share a single vertical line.
+  const double z = zoom();
+  for (auto side : {ReturnLeft, ReturnRight})
+  {
+    if (!(item(0)->exits & side)) continue;
+    const double rail = side == ReturnLeft ? x + 6 * z : x + width - 6 * z;
+    double top = mergeY;
+    QList<const QBlock *> pending{item(0)};
+    while (!pending.isEmpty())
+    {
+      const QBlock *node = pending.takeLast();
+      if (!(node->exits & side)) continue;
+      if (!node->items.isEmpty())
+      {
+        for (auto *child : node->items) pending.append(child);
+        continue;
+      }
+      const double turn = node->y + node->height - 8 * z;
+      canvas->drawLine(QLineF(node->x + node->width / 2, turn, rail, turn));
+      top = qMin(top, turn);
+    }
+    canvas->drawLine(QLineF(rail, top, rail, mergeY));
+    canvas->drawLine(QLineF(rail, mergeY, x + width / 2, mergeY));
+  }
 }
 
 void QBlock::paint(QPainter *canvas, bool fontSizeInPoints) const
 {
-  if (flowChart())
+  if (!flowChart()) return;
+  const QFlowChartStyle st = flowChart()->chartStyle();
+  const bool selected = flowChart()->status() == QFlowChart::Selectable && isActive();
+  const double z = zoom();
+  const double lw = st.lineWidth() * z;
+  const double cx = x + width / 2;
+  const double bottom = y + height;
+  const double left = x + 6 * z;
+  const double right = x + width - 6 * z;
+  const double bodyBottom = bottom - bottomMargin;
+  const double halfWidth = shapeSize.width() / 2;
+
+  QPen pen(selected ? st.selectedForeground() : st.normalForeground(), lw);
+  pen.setCapStyle(Qt::FlatCap);
+  pen.setJoinStyle(Qt::MiterJoin);
+  canvas->setPen(pen);
+  canvas->setBrush(selected ? st.selectedBackground() : st.normalBackground());
+  canvas->fillRect(QRectF(x, y, width, height), canvas->brush());
+
+  if (isBranch)
   {
-    QFlowChartStyle st = flowChart()->chartStyle();
-    double hcenter = x + width / 2;
-    /* в соответствии с ГОСТ 19.003-80 */
-    double a = 60 * zoom();
-    double b = 2 * a;
-    double bottom = y + height;
-    double lw = st.lineWidth() * zoom();
-
-//    QFont font = flowChart()->font();
-//    font.setPixelSize(13 * zoom());
-//    flowChart()->setFont(font);
-
-    QFont font("Tahoma");
-    font.setWeight(0);
-    if (fontSizeInPoints)
-      font.setPointSizeF(10 * zoom());
-    else
-      font.setPixelSize(13 * zoom());
-    font = QFont(font, canvas->device());
-    canvas->setFont(font);
-
-    if(flowChart()->status() == QFlowChart::Selectable && isActive())
+    if (items.isEmpty())
+      canvas->drawLine(QLineF(cx, y - 0.5, cx, bottom + 0.5));
+  }
+  else if (type() == "algorithm" && items.size() == 1)
+  {
+    drawTerminal(canvas, cx, y + lw, z, tr("BEGIN"));
+    canvas->drawLine(QLineF(cx, y + lw + 30 * z, cx, y + topMargin + 0.5));
+    const int paths = item(0)->exits;
+    const double mergeY = bodyBottom + (paths & SideReturns ? 16 : 0) * z;
+    double stem = (paths & Next) ? bodyBottom - 0.5 : mergeY;
+    if (paths & ReturnLink)
     {
-      canvas->setPen(QPen(st.selectedForeground(), lw));
-      canvas->setBrush(QBrush(st.selectedBackground()));
+      const double linkY = mergeY + 22 * z;
+      drawConnector(canvas, cx - 62 * z, linkY, z, "R");
+      canvas->drawLine(QLineF(cx - 45 * z, linkY, cx, linkY));
+      QFlowChart::drawRightArrow(canvas, QPointF(cx, linkY), QSizeF(11 * z, 7 * z));
+      if (!(paths & (Next | SideReturns))) stem = linkY;
+    }
+    drawDown(canvas, cx, stem, bottom - 30 * z - lw, z);
+    drawTerminal(canvas, cx, bottom - 30 * z - lw, z, tr("END"));
+  }
+  else if (type() == "if" && items.size() == 2)
+  {
+    const QRectF guard(QPointF(cx - halfWidth, y + 16 * z), shapeSize);
+    const double cy = guard.center().y();
+    drawDown(canvas, cx, y - 0.5, guard.top(), z);
+    drawGuard(canvas, guard, caption, z, false);
+    for (int i = 0; i < 2; ++i)
+    {
+      const QBlock *path = item(i);
+      const double px = path->x + path->width / 2;
+      const double side = i ? guard.right() : guard.left();
+      drawCaption(canvas, QRectF(side + (i ? 0 : -36) * z, cy - 22 * z, 36 * z, 20 * z),
+                  z, i ? tr("No") : tr("Yes"));
+      canvas->drawLine(QLineF(side, cy, px, cy));
+      canvas->drawLine(QLineF(px, cy, px, path->y));
+      if (path->exits & Next)
+      {
+        const double merge = bottom - 10 * z;
+        canvas->drawLine(QLineF(px, path->y + path->height, px, merge));
+        canvas->drawLine(QLineF(px, merge, cx, merge));
+      }
+    }
+    if (exits & Next)
+      canvas->drawLine(QLineF(cx, bottom - 10 * z, cx, bottom + 0.5));
+  }
+  else if (isLoop() && items.size() == 1)
+  {
+    const int paths = item(0)->exits;
+    const bool post = type() == "post";
+    const bool counted = type() == "for";
+    const double exitY = bottom - (paths & Break ? 22 : 8) * z;
+    const double turnY = bodyBottom + (paths & (Break | Continue) ? 24 : 12) * z;
+    const double guardTop = post ? bodyBottom + (paths & Continue ? 48 : 16) * z : y + 32 * z;
+    const QRectF guard(QPointF(cx - halfWidth, guardTop), shapeSize);
+    const double cy = guard.center().y();
+
+    if (post)
+      canvas->drawLine(QLineF(cx, y - 0.5, cx, y + topMargin));
+    if (!post || (paths & (Next | Continue)))
+    {
+      drawDown(canvas, cx, post ? (paths & Next ? bodyBottom : turnY) : y - 0.5, guardTop, z);
+      drawGuard(canvas, guard, caption, z, counted);
+      if (!counted)
+      {
+        drawCaption(canvas, QRectF(post ? guard.left() - 36 * z : guard.right(),
+                                  cy - 22 * z, 36 * z, 20 * z),
+                    z, post ? tr("Yes") : tr("No"));
+        drawCaption(canvas, QRectF(cx + z, guard.bottom() + z, 36 * z, 20 * z),
+                    z, post ? tr("No") : tr("Yes"));
+      }
+
+      if (post)
+      {
+        canvas->drawLine(QLineF(guard.left(), cy, left, cy));
+        canvas->drawLine(QLineF(cx, guard.bottom(), cx, bottom + 0.5));
+      }
+      else
+      {
+        canvas->drawLine(QLineF(cx, guard.bottom(), cx, y + topMargin));
+        canvas->drawLine(QLineF(guard.right(), cy, right, cy));
+        canvas->drawLine(QLineF(right, cy, right, exitY));
+        canvas->drawLine(QLineF(right, exitY, cx, exitY));
+        canvas->drawLine(QLineF(cx, exitY, cx, bottom + 0.5));
+        if (paths & Next)
+          canvas->drawLine(QLineF(cx, bodyBottom, cx, turnY));
+        if (paths & (Next | Continue))
+          canvas->drawLine(QLineF(cx, turnY, left, turnY));
+      }
+
+      if (paths & (Next | Continue))
+      {
+        const double backY = counted ? cy : y + 8 * z;
+        const double backX = counted ? guard.left() : cx;
+        canvas->drawLine(QLineF(left, post ? cy : turnY, left, backY));
+        canvas->drawLine(QLineF(left, backY, backX, backY));
+        QFlowChart::drawRightArrow(canvas, QPointF(backX, backY), QSizeF(11 * z, 7 * z));
+      }
+    }
+    else if (paths & Break)
+      canvas->drawLine(QLineF(cx, exitY, cx, bottom + 0.5));
+
+    if (paths & Continue) drawJumpTarget(canvas, cx, turnY, z, false, loopNumber);
+    if (paths & Break) drawJumpTarget(canvas, cx, exitY, z, true, loopNumber);
+  }
+  else
+  {
+    const QRectF rect(QPointF(cx - halfWidth, y + topMargin), shapeSize);
+    drawDown(canvas, cx, y - 0.5, rect.top(), z);
+    if (type() == "io" || type() == "ou")
+    {
+      const QPointF slant(15 * z, 0);
+      QPolygonF outline;
+      outline << rect.topLeft() + 2 * slant << rect.topRight()
+              << rect.bottomRight() - 2 * slant << rect.bottomLeft();
+      canvas->drawPolygon(outline);
     }
     else
+      canvas->drawRect(rect);
+    drawCaption(canvas, rect, z, caption);
+    if (exits & Next)
+      canvas->drawLine(QLineF(cx, rect.bottom(), cx, bottom + 0.5));
+    else if (exits & SideReturns)
+      canvas->drawLine(QLineF(cx, rect.bottom(), cx, bottom - 8 * z));
+    else if (exits == ReturnLink || loopNumber)
     {
-      canvas->setPen(QPen(st.normalForeground(), lw));
-      canvas->setBrush(QBrush(st.normalBackground()));
+      drawDown(canvas, cx, rect.bottom(), bottom - 41 * z, z);
+      const QString label = exits == ReturnLink ? QString("R")
+                            : QString(exits == Break ? "B%1" : "C%1").arg(loopNumber);
+      drawConnector(canvas, cx, bottom - 24 * z, z, label);
     }
+  }
 
-    QPen pen = canvas->pen();
-    pen.setCapStyle(Qt::FlatCap);
-    pen.setJoinStyle(Qt::MiterJoin);
+  for (const QBlock *child : items)
+    child->paint(canvas, fontSizeInPoints);
+
+  if (type() == "algorithm" && items.size() == 1 && (item(0)->exits & SideReturns))
+  {
     canvas->setPen(pen);
-    canvas->fillRect(QRectF(x, y, width, height), canvas->brush());
-
-    if (isBranch)
-    {
-      /* отрисовка ветви */
-      QLineF line(hcenter, y-0.5, hcenter, y + height+0.5);
-      canvas->drawLine(line);
-    }
-    else
-    {
-      if (type() == "algorithm")
-      {
-        /* алгоритм */
-        QBlock *body = item(0);
-        Q_ASSERT_X(body != 0, "QBlock::paint()" ,"item(0) == 0. i.e. body of algorithm is nul.");
-        QRectF oval(hcenter - b/2, lw, b, a/2);
-        canvas->drawRoundedRect(oval, a/4, a/4);
-        canvas->drawText(oval, Qt::TextSingleLine | Qt::AlignHCenter | Qt::AlignVCenter, tr("BEGIN"));
-//        drawCaption(canvas, oval, zoom(), tr("BEGIN"));
-        canvas->drawLine(QLineF(hcenter, y + a/2+lw, hcenter, body->y+0.5));
-        canvas->drawLine(QLineF(hcenter, body->y + body->height-0.5, hcenter, bottom - a/2-lw));
-        QFlowChart::drawBottomArrow(canvas, QPointF(hcenter, bottom - a/2 - lw),
-                                    QSize(6 * zoom(), 12 * zoom()));
-
-        oval = QRectF(hcenter - b/2, bottom - a/2 - lw, b, a/2);
-        canvas->drawRoundedRect(oval, a/4, a/4);
-        canvas->drawText(oval, Qt::TextSingleLine | Qt::AlignHCenter | Qt::AlignVCenter, tr("END"));
-
-      }
-      else if(type() == "process")
-      {
-        /* процесс */
-        canvas->drawLine(QLineF(hcenter, y-0.5, hcenter, y + 16 * zoom()));
-        QFlowChart::drawBottomArrow(canvas, QPointF(hcenter, y + 16 * zoom()),
-                                    QSize(6 * zoom(), 12 * zoom()));
-        QRectF rect(hcenter - b/2, y + 16 * zoom(), b, a);
-        QRectF textRect(hcenter - b/2 + 4 * zoom(), y + 20 * zoom(), b - 8 * zoom(), a - 8 * zoom());
-        canvas->drawRect(rect);
-        canvas->drawText(textRect, Qt::AlignCenter | Qt::TextWrapAnywhere, attributes.value("text", ""));
-        canvas->drawLine(QLineF(hcenter, y + 16 * zoom()+a, hcenter, bottom+0.5));
-      }
-      else if(type() == "assign")
-      {
-        /* присваивание */
-        canvas->drawLine(QLineF(hcenter, y-0.5, hcenter, y + 16 * zoom()));
-        QFlowChart::drawBottomArrow(canvas, QPointF(hcenter, y + 16 * zoom()),
-                                    QSize(6 * zoom(), 12 * zoom()));
-        QRectF rect(hcenter - b/2, y + 16 * zoom(), b, a);
-        QRectF textRect(hcenter - b/2+4, y + 16 * zoom()+4, b-8, a-8);
-        canvas->drawRect(rect);
-        canvas->drawText(textRect, Qt::AlignCenter | Qt::TextWrapAnywhere, QString("%1 := %2").arg(attributes.value("dest", ""), attributes.value("src", "")));
-        canvas->drawLine(QLineF(hcenter, y + 16 * zoom()+a, hcenter, bottom+0.5));
-      }
-      else if(type() == "io")
-      {
-        /* ввод/вывод */
-        canvas->drawLine(QLineF(hcenter, y-0.5, hcenter, y + 16 * zoom()));
-        QFlowChart::drawBottomArrow(canvas, QPointF(hcenter, y + 16 * zoom()),
-                                    QSize(6 * zoom(), 12 * zoom()));
-        QPointF par[4];
-        par[0] = QPointF(hcenter - b/2 + a/4, y + 16 * zoom());
-        par[1] = QPointF(hcenter + b/2 + a/4, y + 16 * zoom());
-        par[2] = QPointF(hcenter + b/2 - a/4, y + 16 * zoom() + a);
-        par[3] = QPointF(hcenter - b/2 - a/4, y + 16 * zoom() + a);
-        canvas->drawPolygon(par, 4);
-        QRectF rect(hcenter - b/2, y + 16 * zoom(), b, a);
-        QStringList ls = attributes["vars"].split(",");
-
-        QString text = ls.join(", ");
-        canvas->drawText(rect, Qt::TextSingleLine | Qt::AlignHCenter | Qt::AlignVCenter, text);
-        canvas->drawLine(QLineF(hcenter, y + 16 * zoom()+a, hcenter, bottom+0.5));
-      }
-      else if(type() == "ou")
-      {
-        /* ввод/вывод */
-        canvas->drawLine(QLineF(hcenter, y, hcenter, y + 16 * zoom()));
-        QFlowChart::drawBottomArrow(canvas, QPointF(hcenter, y + 16 * zoom()),
-                                    QSize(6 * zoom(), 12 * zoom()));
-        QPointF par[4];
-        par[0] = QPointF(hcenter - b/2 + a/4, y + 16 * zoom());
-        par[1] = QPointF(hcenter + b/2 + a/4, y + 16 * zoom());
-        par[2] = QPointF(hcenter + b/2 - a/4, y + 16 * zoom() + a);
-        par[3] = QPointF(hcenter - b/2 - a/4, y + 16 * zoom() + a);
-        canvas->drawPolygon(par, 4);
-        QRectF textRect(hcenter - b/2 + a/4 +4, y + 16 * zoom()+4, b-a/2 - 8, a - 8);
-        QStringList ls = attributes["vars"].split(",");
-        QString text = ls.join(", ");
-        canvas->drawText(textRect, Qt::TextSingleLine | Qt::AlignHCenter | Qt::AlignVCenter, text);
-        canvas->drawLine(QLineF(hcenter, y + 16 * zoom()+a, hcenter, bottom+0.5));
-      }
-      else if(type() == "if")
-      {
-        /* ветвление */
-        canvas->drawLine(QLineF(hcenter, y-0.5, hcenter, y + 16 * zoom()));
-        QFlowChart::drawBottomArrow(canvas, QPointF(hcenter, y + 16 * zoom()),
-                                    QSize(6 * zoom(), 12 * zoom()));
-        QPointF par[4];
-        par[0] = QPointF(hcenter - b/2, y + 16 * zoom() + a/2);
-        par[1] = QPointF(hcenter      , y + 16 * zoom()      );
-        par[2] = QPointF(hcenter + b/2, y + 16 * zoom() + a/2);
-        par[3] = QPointF(hcenter      , y + 16 * zoom() + a  );
-        canvas->drawPolygon(par, 4);
-        QRectF textRect(hcenter - b/2 + a/4 + 20, y + 16 * zoom()+4 + a/8, b - a/2 - 40, a - 8 - a/4);
-        canvas->drawText(textRect, Qt::AlignCenter | Qt::TextWrapAnywhere, QString("%1?").arg(attributes.value("cond", "")));
-        QBlock *left = item(0);
-        Q_ASSERT_X(left != 0, "QBlock::paint()" ,"item(0) == 0. i.e. left branch of IF is nul.");
-        QBlock *right = item(1);
-        Q_ASSERT_X(right != 0, "QBlock::paint()" ,"item(1) == 0. i.e. right branch of IF is nul.");
-        // левая линия
-        QPointF line[3];
-        line[0] = QPointF(hcenter - b/2, y + 16 * zoom() + a/2);
-        line[1] = QPointF(left->x+left->width/2, y + 16 * zoom() + a/2);
-        line[2] = QPointF(left->x+left->width/2, left->y);
-        canvas->drawPolyline(line, 3);
-
-        canvas->drawText(QPointF(hcenter - b/2 - 24*zoom(), y + 12 * zoom() + a/2), tr("Yes"));
-
-        // правая линия
-        line[0] = QPointF(hcenter + b/2, y + 16 * zoom() + a/2);
-        line[1] = QPointF(right->x+right->width/2, y + 16 * zoom() + a/2);
-        line[2] = QPointF(right->x+right->width/2, right->y);
-        canvas->drawPolyline(line, 3);
-        canvas->drawText(QPointF(hcenter + b/2 +5*zoom(), y + 12 * zoom() + a/2), tr("No"));
-
-        // соединение
-        QPointF collector[4];
-        collector[0] = QPointF(left->x + left->width / 2, left->y+left->height);
-        collector[1] = QPointF(left->x + left->width / 2, bottom - 8*zoom());
-        collector[2] = QPointF(right->x + right->width / 2, bottom - 8*zoom());
-        collector[3] = QPointF(right->x + right->width / 2, right->y+right->height);
-        canvas->drawPolyline(collector, 4);
-        canvas->drawLine(QLineF(hcenter, bottom-8*zoom(), hcenter, bottom+0.5));
-      }
-      else if(type() == "pre")
-      {
-        /* цикл с предусловием */
-        canvas->drawLine(QLineF(hcenter, y-0.5, hcenter, y + 32 * zoom()));
-        QFlowChart::drawBottomArrow(canvas, QPointF(hcenter, y + 32 * zoom()),
-                                    QSize(6 * zoom(), 12 * zoom()));
-        QPointF par[4];
-        par[0] = QPointF(hcenter - b/2, y + 32 * zoom() + a/2);
-        par[1] = QPointF(hcenter      , y + 32 * zoom()      );
-        par[2] = QPointF(hcenter + b/2, y + 32 * zoom() + a/2);
-        par[3] = QPointF(hcenter      , y + 32 * zoom() + a  );
-        canvas->drawPolygon(par, 4);
-        QRectF rect(hcenter - b/2, y + 32 * zoom(), b, a);
-        canvas->drawText(rect, Qt::AlignCenter | Qt::TextWrapAnywhere, QString("%1?").arg(attributes.value("cond", "")));
-        QBlock *left = item(0);
-        Q_ASSERT_X(left != 0, "QBlock::paint()" ,"item(0) == 0. i.e. body of PRE-loop is nul.");
-        canvas->drawLine(QLineF(hcenter,y + 32 * zoom() + a,hcenter,left->y));
-
-//        // правая линия
-        QPointF line[5];
-        line[0] = QPointF(hcenter + b/2, y + 32 * zoom() + a/2);
-        line[1] = QPointF(x + width - 5*zoom(), y + 32 * zoom() + a/2);
-        line[2] = QPointF(x + width - 5*zoom(), bottom - 4 * zoom());
-        line[3] = QPointF(hcenter, bottom - 4 * zoom());
-        line[4] = QPointF(hcenter, bottom+0.5);
-        canvas->drawPolyline(line, 5);
-        canvas->drawText(QPointF(hcenter + 4*zoom(), y + 44 * zoom() + a), tr("Yes"));
-        canvas->drawText(QPointF(hcenter + b/2 +5*zoom(), y + 28 * zoom() + a/2), tr("No"));
-
-        // соединение
-        QPointF collector[5];
-        collector[0] = QPointF(hcenter, left->y+left->height);
-        collector[1] = QPointF(hcenter, bottom - 28*zoom());
-        collector[2] = QPointF(x + 5*zoom(), bottom - 28*zoom());
-        collector[3] = QPointF(x + 5*zoom(), y + 8*zoom());
-        collector[4] = QPointF(hcenter, y + 8*zoom());
-        canvas->drawPolyline(collector, 5);
-        QFlowChart::drawRightArrow(canvas, collector[4],
-                                    QSize(12 * zoom(), 6 * zoom()));
-
-      }
-      else if(type() == "post")
-      {
-        /* цикл с постусловием */
-        canvas->drawLine(QLineF(hcenter, y-0.5, hcenter, y + 16 * zoom()));
-        QBlock *left = item(0);
-        Q_ASSERT_X(left != 0, "QBlock::paint()" ,"item(0) == 0. i.e. body of POST-loop is nul.");
-        // верх ромба с входяящей стрелкой
-        double top = left->y+left->height + 16 * zoom();
-
-        canvas->drawLine(QLineF(hcenter,left->y+left->height,hcenter,top));
-
-        QFlowChart::drawBottomArrow(canvas, QPointF(hcenter, top),
-                                    QSize(6 * zoom(), 12 * zoom()));
-        QPointF par[4];
-        par[0] = QPointF(hcenter - b/2, top + a/2);
-        par[1] = QPointF(hcenter      , top      );
-        par[2] = QPointF(hcenter + b/2, top + a/2);
-        par[3] = QPointF(hcenter      , top + a  );
-        canvas->drawPolygon(par, 4);
-        QRectF rect(hcenter - b/2, top, b, a);
-        canvas->drawText(rect, Qt::AlignCenter | Qt::TextWrapAnywhere, QString("%1?").arg(attributes.value("cond", "")));
-
-        canvas->drawText(QPointF(hcenter - b/2 - 24*zoom(), top - 4* zoom() + a/2), tr("Yes"));
-        canvas->drawText(QPointF(hcenter  +4*zoom(), top + 16 * zoom() + a), tr("No"));
-
-        // соединение
-        QPointF collector[4];
-        collector[0] = QPointF(hcenter - b/2, top + a/2);
-        collector[1] = QPointF(x + 5*zoom(), top + a/2);
-        collector[2] = QPointF(x + 5*zoom(), y + 8*zoom());
-        collector[3] = QPointF(hcenter, y + 8*zoom());
-        canvas->drawPolyline(collector, 4);
-        QFlowChart::drawRightArrow(canvas, collector[3],
-                                    QSize(12 * zoom(), 6 * zoom()));
-
-        // выход
-        canvas->drawLine(QLineF(hcenter, top + a, hcenter, bottom+0.5));
-      }
-      else if(type() == "for")
-      {
-        /* цикл FOR */
-        canvas->drawLine(QLineF(hcenter, y-0.5, hcenter, y + 32 * zoom()));
-        QFlowChart::drawBottomArrow(canvas, QPointF(hcenter, y + 32 * zoom()),
-                                    QSize(6 * zoom(), 12 * zoom()));
-        QPointF hex[6];
-        hex[0] = QPointF(hcenter - b/2, y + 32 * zoom() + a/2);
-        hex[1] = QPointF(hcenter - a/2, y + 32 * zoom()      );
-        hex[2] = QPointF(hcenter + a/2, y + 32 * zoom()      );
-        hex[3] = QPointF(hcenter + b/2, y + 32 * zoom() + a/2);
-        hex[4] = QPointF(hcenter + a/2, y + 32 * zoom() + a  );
-        hex[5] = QPointF(hcenter - a/2, y + 32 * zoom() + a  );
-        canvas->drawPolygon(hex, 6);
-
-        QRectF rect(hcenter - b/2, y + 32 * zoom(), b, a);
-        canvas->drawText(rect, Qt::AlignCenter | Qt::TextWrapAnywhere, QString("%1 := %2...%3").arg(attributes.value("var", ""), attributes.value("from", ""), attributes.value("to", "")));
-        QBlock *left = item(0);
-        Q_ASSERT_X(left != 0, "QBlock::paint()" ,"item(0) == 0. i.e. body of PRE-loop is nul.");
-        canvas->drawLine(QLineF(hcenter,y + 32 * zoom() + a,hcenter,left->y));
-
-//        // правая линия
-        QPointF line[5];
-        line[0] = QPointF(hcenter + b/2, y + 32 * zoom() + a/2);
-        line[1] = QPointF(x + width - 5*zoom(), y + 32 * zoom() + a/2);
-        line[2] = QPointF(x + width - 5*zoom(), bottom - 4 * zoom());
-        line[3] = QPointF(hcenter, bottom - 4 * zoom());
-        line[4] = QPointF(hcenter, bottom+0.5);
-        canvas->drawPolyline(line, 5);
-
-        // соединение
-        QPointF collector[5];
-        collector[0] = QPointF(hcenter, left->y+left->height);
-        collector[1] = QPointF(hcenter, bottom - 28*zoom());
-        collector[2] = QPointF(x + 5*zoom(), bottom - 28*zoom());
-        collector[3] = QPointF(x + 5*zoom(), y + 32*zoom() + a/2);
-        collector[4] = QPointF(hcenter - b/2, y + 32*zoom() + a/2);
-        canvas->drawPolyline(collector, 5);
-        QFlowChart::drawRightArrow(canvas, collector[4],
-                                    QSize(12 * zoom(), 6 * zoom()));
-
-      }
-
-    }
-    //canvas->drawText(x+8, y+12, type());
-    for(int i = 0; i < items.size(); ++i)
-    {
-      item(i)->paint(canvas, fontSizeInPoints);
-    }
+    drawReturnLines(canvas, bodyBottom + 16 * z);
   }
 }
 
@@ -1125,7 +1149,7 @@ QBlock * QBlock::blockAt(int px, int py)
 QDomElement QBlock::xmlNode(QDomDocument & doc) const
 {
   QDomElement self = doc.createElement(type());
-  QList<QString> sl = attributes.uniqueKeys();
+  QList<QString> sl = attributes.keys();
   for (int i = 0; i < sl.size(); ++i)
   {
     if (sl.at(i) != "type")

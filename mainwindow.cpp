@@ -14,6 +14,8 @@
 ****************************************************************************/
 
 #include "mainwindow.h"
+#include "afcepaths.h"
+#include "importdialog.h"
 #include "zvflowchart.h"
 #include <QtGui>
 #include <QtSvg>
@@ -66,13 +68,10 @@ void AfcScrollArea::wheelEvent(QWheelEvent *event)
 MainWindow::MainWindow(QWidget *parent, Qt::WindowFlags flags)
     : QMainWindow(parent, flags), fDocument(0)
 {
-#if defined(Q_WS_X11) or defined(Q_OS_LINUX)
-    QDir::setSearchPaths("generators", QStringList() << QString(PROGRAM_DATA_DIR) + "generators");
-#else
-    QDir::setSearchPaths("generators", QStringList() << qApp->applicationDirPath() + "/generators");
-#endif
+    QDir::setSearchPaths("generators", {afceDataPath("generators")});
 
     setupUi();
+    setAcceptDrops(true);
     readSettings();
     retranslateUi();
 
@@ -84,6 +83,7 @@ MainWindow::MainWindow(QWidget *parent, Qt::WindowFlags flags)
     connect(actUndo, SIGNAL(triggered()), document(), SLOT(undo()));
     connect(actRedo, SIGNAL(triggered()), document(), SLOT(redo()));
     connect(document(), SIGNAL(changed()), this, SLOT(updateActions()));
+    connect(QApplication::clipboard(), &QClipboard::dataChanged, this, &MainWindow::updateActions);
     connect(document(), SIGNAL(changed()), this, SLOT(generateCode()));
     document()->setStatus(QFlowChart::Selectable);
     connect(saScheme, SIGNAL(mouseDown()), document(), SLOT(deselectAll()));
@@ -113,15 +113,7 @@ MainWindow::MainWindow(QWidget *parent, Qt::WindowFlags flags)
     connect(this, SIGNAL(documentLoaded()), SLOT(slotDocumentLoaded()));
     connect(this, SIGNAL(documentSaved()), SLOT(slotDocumentSaved()));
 
-    if (qApp->arguments().size() > 1) {
-        QFile test(qApp->arguments().at(1));
-        if(test.exists()) {
-            slotOpenDocument(qApp->arguments().at(1));
-        }
-        else {
-            QMessageBox::critical(this, tr("Failed to open a file"), tr("Unable to open file '%1'.").arg(qApp->arguments().at(1)));
-        }
-    }
+    updateActions();
 }
 
 
@@ -147,7 +139,10 @@ void MainWindow::readSettings()
 {
     QSettings settings("afce", "application");
 
-    setGeometry(settings.value("geometry", QRect(100, 100, 800, 600)).toRect());
+    const QRect area = screen()->availableGeometry();
+    QRect initial(QPoint(), QSize(1160, 760).boundedTo(area.size() * 0.92));
+    initial.moveCenter(area.center());
+    setGeometry(settings.value("geometry", initial).toRect());
     restoreState(settings.value("windowState").toByteArray());
 
 }
@@ -161,6 +156,7 @@ void MainWindow::setupUi()
     QWidget *zoomPanel = new QWidget;
     zoomPanel->setMinimumHeight(18);
     saScheme = new AfcScrollArea();
+    saScheme->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
     QPalette pal = saScheme->palette();
     pal.setColor(QPalette::Window, pal.color(QPalette::Base));
     saScheme->setPalette(pal);
@@ -332,6 +328,9 @@ void MainWindow::retranslateUi()
     actPrint->setText(tr("&Print..."));
     actPrint->setStatusTip(tr("To print"));
     actNew->setText(tr("&New"));
+    actImport->setText(tr("From code"));
+    actImport->setToolTip(tr("Create a flowchart from code (Ctrl+Shift+V)"));
+    actImport->setShortcut(QKeySequence("Ctrl+Shift+V"));
     actNew->setStatusTip(tr("Create a new project"));
     actUndo->setText(tr("&Undo"));
     actUndo->setStatusTip(tr("Undo the last operation"));
@@ -392,10 +391,7 @@ void MainWindow::retranslateUi()
     else
         setWindowTitle(tr("Algorithm Flowchart Editor"));
     helpWindow->setWindowTitle(tr("Help window"));
-    helpWindow->textBrowser->setSearchPaths(QStringList() << "./help/"+QLocale().name() << "./help/en_US");
-  #if defined(Q_WS_X11) or defined(Q_OS_LINUX)
-    helpWindow->textBrowser->setSearchPaths(QStringList() << QString(PROGRAM_DATA_DIR) + "help/"+QLocale().name() << QString(PROGRAM_DATA_DIR) + "help/en_US");
-  #endif
+    helpWindow->textBrowser->setSearchPaths(afceHelpPaths());
     helpWindow->textBrowser->reload();
 
 
@@ -405,6 +401,7 @@ void MainWindow::createMenu()
 {
     menuFile = menuBar()->addMenu("");
     menuFile->addAction(actNew);
+    menuFile->addAction(actImport);
     menuFile->addAction(actOpen);
     menuFile->addSeparator();
     menuFile->addAction(actSave);
@@ -453,6 +450,7 @@ void MainWindow::createToolBar()
     toolBar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
 
     toolBar->addAction(actNew);
+    toolBar->addAction(actImport);
     toolBar->addAction(actOpen);
     toolBar->addAction(actSave);
     toolBar->addSeparator();
@@ -485,6 +483,9 @@ void MainWindow::createActions()
     actExit = new QAction(QIcon(":/images/exit.png"), "", this);
     actOpen = new QAction(QIcon(":/images/open_document_32_h.png"), "", this);
     actNew = new QAction(QIcon(":/images/new_document_32_h.png"), "", this);
+    actImport = new QAction(QIcon(":/images/import-code.svg"), "", this);
+    actImport->setObjectName("importCode");
+    connect(actImport, &QAction::triggered, this, [this] { importCode(lastSource); });
     actSave = new QAction(QIcon(":/images/save_32_h.png"), "", this);
     actSaveAs = new QAction(this);
     //actUndo = new QAction(QIcon(":/images/undo_32_h.png"), "", this);
@@ -576,22 +577,84 @@ void MainWindow::slotFileOpen()
 }
 
 void MainWindow::slotOpenDocument(const QString &fn) {
+    const QString suffix = QFileInfo(fn).suffix().toLower();
+    if (QStringList{"c", "cc", "cpp", "cxx", "h", "hpp", "js", "mjs", "py", "txt"}.contains(suffix)) {
+        importCode({}, fn);
+        return;
+    }
+    QFile file(fn);
+    QDomDocument doc;
+    if (!file.open(QIODevice::ReadOnly) || !doc.setContent(&file, false) ||
+        doc.firstChildElement("algorithm").firstChildElement("branch").isNull()) {
+        QMessageBox::critical(this, tr("Failed to open a file"), tr("Unable to open file '%1'.").arg(fn));
+        return;
+    }
     emit documentUnloaded();
     fileName = fn;
+    lastSource.clear();
     setWindowTitle(tr("%1 - Algorithm Flowchart Editor").arg(fileName));
-    QFile xml(fileName);
-    if (xml.exists())
-    {
-        xml.open(QIODevice::ReadOnly | QIODevice::Text);
-        QDomDocument doc;
-        if (doc.setContent(&xml, false))
-        {
-            document()->root()->setXmlNode(doc.firstChildElement());
-            document()->setZoom(1);
-        }
-    }
+    document()->fromString(doc.toString());
+    zoomSlider->setValue(4);
+    int lang = codeLanguage->findData(doc.documentElement().attribute("language"));
+    if (lang >= 0) codeLanguage->setCurrentIndex(lang);
+    generateCode();
     emit documentLoaded();
+}
 
+void MainWindow::dragEnterEvent(QDragEnterEvent *event)
+{
+    const auto *data = event->mimeData();
+    if (document()->status() == QFlowChart::Insertion) return;
+    const auto urls = data->urls();
+    if ((urls.size() == 1 && urls.first().isLocalFile() &&
+         !urls.first().toLocalFile().endsWith(".afc", Qt::CaseInsensitive)) ||
+        (urls.isEmpty() && data->hasText())) {
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+    }
+}
+
+void MainWindow::dropEvent(QDropEvent *event)
+{
+    const auto *data = event->mimeData();
+    const QString path = data->urls().value(0).toLocalFile();
+    const QString text = path.isEmpty() ? data->text() : QString();
+    event->setDropAction(Qt::CopyAction);
+    event->accept();
+    QTimer::singleShot(0, this, [this, text, path] { importCode(text, path); });
+}
+
+void MainWindow::importCode(const QString &source, const QString &path)
+{
+    ImportDialog dialog(source, document()->chartStyle(), this);
+    if (!path.isEmpty()) dialog.loadFile(path);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    // A saved document must keep its file name, history and unsaved changes.
+    MainWindow *target = this;
+    if (!fileName.isEmpty()) {
+        target = new MainWindow;
+        target->setAttribute(Qt::WA_DeleteOnClose);
+        target->show();
+    }
+    target->applyImport(dialog.chartXml(), dialog.sourceText());
+}
+
+void MainWindow::applyImport(const QString &xml, const QString &source)
+{
+    lastSource = source;
+    document()->makeUndo();
+    document()->fromString(xml);
+    int lang = codeLanguage->findData(document()->root()->attributes.value("language"));
+    if (lang >= 0) codeLanguage->setCurrentIndex(lang);
+    generateCode();
+    const auto *root = document()->root();
+    const auto area = saScheme->maximumViewportSize() - QSize(16, 16);
+    const double fit = qMin(area.width() / root->width, area.height() / root->height);
+    zoomSlider->setValue(qBound(3, int(4 * fit * document()->zoom()), 4));
+    auto *bar = saScheme->horizontalScrollBar();
+    bar->setValue(bar->maximum() / 2);
+    saScheme->verticalScrollBar()->setValue(0);
 }
 
 void MainWindow::slotFilePrint()
@@ -640,12 +703,12 @@ void MainWindow::slotFileSave()
     {
         QDomDocument doc = document()->document();
         QString xmlString = doc.toString(2);
-        QFile xml(fileName);
-        xml.open(QIODevice::ReadWrite | QIODevice::Text | QIODevice::Truncate);
-        QTextStream stream(&xml);
-        stream.setCodec(QTextCodec::codecForName("utf-8"));
-        stream << xmlString;
-        xml.close();
+        QSaveFile xml(fileName);
+        const QByteArray data = xmlString.toUtf8();
+        if (!xml.open(QIODevice::WriteOnly) || xml.write(data) != data.size() || !xml.commit()) {
+            QMessageBox::critical(this, tr("Save failed"), xml.errorString());
+            return;
+        }
         emit documentSaved();
     }
 }
@@ -838,7 +901,15 @@ void MainWindow::slotEditPaste()
     if(document())
     {
         QClipboard *clipbrd = QApplication::clipboard();
-        document()->setBuffer(clipbrd->text());
+        const QString content = clipbrd->text();
+        if (content.trimmed().isEmpty()) return;
+        QDomDocument fragment;
+        if (!fragment.setContent(content, false) ||
+            fragment.firstChildElement("algorithm").firstChildElement("branch").isNull()) {
+            importCode(content);
+            return;
+        }
+        document()->setBuffer(content);
         if(!document()->buffer().isEmpty())
         {
             document()->setStatus(QFlowChart::Insertion);
@@ -913,6 +984,7 @@ void MainWindow::updateActions()
         actUndo->setEnabled(document()->canUndo() && document()->status() != QFlowChart::Insertion);
         actRedo->setEnabled(document()->canRedo() && document()->status() != QFlowChart::Insertion);
         actOpen->setEnabled(document()->status() != QFlowChart::Insertion);
+        actImport->setEnabled(document()->status() != QFlowChart::Insertion);
         actSave->setEnabled(document()->status() != QFlowChart::Insertion);
         actSaveAs->setEnabled(document()->status() != QFlowChart::Insertion);
         actPrint->setEnabled(document()->status() != QFlowChart::Insertion);
@@ -920,7 +992,8 @@ void MainWindow::updateActions()
         actExportSVG->setEnabled(document()->status() != QFlowChart::Insertion);
         actCopy->setEnabled(document()->status() == QFlowChart::Selectable && document()->activeBlock());
         actCut->setEnabled(document()->status() == QFlowChart::Selectable && document()->activeBlock());
-        actPaste->setEnabled(document()->status() == QFlowChart::Selectable && document()->canPaste());
+        const auto *mime = QApplication::clipboard()->mimeData();
+        actPaste->setEnabled(document()->status() == QFlowChart::Selectable && mime && mime->hasText());
         actDelete->setEnabled(document()->status() == QFlowChart::Selectable && document()->activeBlock());
     }
     else
@@ -951,7 +1024,7 @@ void MainWindow::generateCode()
     {
         SourceCodeGenerator gen;
         gen.loadRule("generators:" + codeLanguage->itemData(codeLanguage->currentIndex()).toString() + ".json");
-        codeText->setText(gen.applyRule(document()->document()));
+        codeText->setPlainText(gen.applyRule(document()->document()));
     }
 }
 
@@ -970,13 +1043,22 @@ void MainWindow::slotEditBlock(QBlock *aBlock)
         buttonLayout->addWidget(btnOk);
         buttonLayout->addWidget(btnCancel);
         dlg.setLayout(mainLayout);
-        if(aBlock->type() == "process" || aBlock->type() == "if" || aBlock->type() == "pre" || aBlock->type() == "post" )
+        if(aBlock->type() == "process" || aBlock->type() == "if" || aBlock->type() == "pre" || aBlock->type() == "post"
+           || aBlock->attributes.contains("header") || aBlock->attributes.contains("literal"))
         {
 
             QLineEdit *text = new QLineEdit();
             QLabel *lab = new QLabel(tr("&Content:"));
             QString attr = "text";
-            if (aBlock->type() == "process")
+            if (aBlock->attributes.contains("header")) {
+                dlg.setWindowTitle(tr("FOR loop"));
+                attr = "header";
+            }
+            else if (aBlock->attributes.contains("literal")) {
+                dlg.setWindowTitle(aBlock->type() == "io" ? tr("Input") : tr("Output"));
+                attr = "vars";
+            }
+            else if (aBlock->type() == "process")
             {
                 dlg.setWindowTitle(tr("Process"));
             }
@@ -1012,6 +1094,12 @@ void MainWindow::slotEditBlock(QBlock *aBlock)
                 {
                     aBlock->flowChart()->makeUndo();
                     aBlock->attributes[attr] = text->text();
+                    if (attr == "text") {
+                        static const QRegularExpression jump(R"(^\s*(return|co_return|throw|raise|break|continue)\b)");
+                        auto word = jump.match(text->text()).captured(1);
+                        if (word.isEmpty()) aBlock->attributes.remove("jump");
+                        else aBlock->attributes["jump"] = word == "break" || word == "continue" ? word : "return";
+                    }
                     aBlock->flowChart()->update();
                     aBlock->flowChart()->makeChanged();
                 }
@@ -1292,11 +1380,7 @@ QString MainWindow::getWriteFormatFilter()
 QHash<QString, QString> MainWindow::enumLanguages()
 {
     QHash<QString, QString> result;
-#if defined(Q_WS_X11) or defined(Q_OS_LINUX)
-    QDir dir(QString(PROGRAM_DATA_DIR) + "locale");
-#else
-    QDir dir(qApp->applicationDirPath() + "/locale");
-#endif
+    QDir dir(afceDataPath("locale"));
 
     QStringList qms = dir.entryList(QStringList() << "afce_*.qm", QDir::Files, QDir::Name);
 
@@ -1359,17 +1443,13 @@ void setApplicationLocale(const QString &localeName)
         myappTranslator = new QTranslator;
     }
 
-#if defined(Q_WS_X11) or defined(Q_OS_LINUX)
-    qtTranslator->load(locale, "qt", "_", QString(PROGRAM_DATA_DIR) + "locale", ".qm");
-#else
-    qtTranslator->load(locale, "qt", "_", qApp->applicationDirPath() + "/locale",  ".qm");
-#endif
+    qtTranslator->load(locale, "qt", "_", afceDataPath("locale"), ".qm");
     qApp->installTranslator(qtTranslator);
 
 #if defined(Q_WS_X11) or defined(Q_OS_LINUX)
-    myappTranslator->load("afce_" + locale.name() + ".qm", QString(PROGRAM_DATA_DIR) + "locale");
+    myappTranslator->load("afce_" + locale.name() + ".qm", afceDataPath("locale"));
 #else
-    myappTranslator->load(locale, "afce", "_", qApp->applicationDirPath() + "/locale", ".qm");
+    myappTranslator->load(locale, "afce", "_", afceDataPath("locale"), ".qm");
 #endif
     qApp->installTranslator(myappTranslator);
 

@@ -3,7 +3,8 @@
         "en_US":"C++"
     },
 	"if": {
-		"template":"if (%cond%) {%branch1%\n}\nelse {%branch2%\n}"
+		"template":"if (%cond%) {%branch1%\n}\nelse {%branch2%\n}",
+		"template_shortened":"if (%cond%) {%branch1%\n}"
 	},
 	"for": {
 		"template":"for(int %var% = %from%; %var% < %to%; ++%var%) {%branch1%\n}"
@@ -12,7 +13,7 @@
 		"template":"while (%cond%) {%branch1%\n}"
 	},
 	"post": {
-		"template":"do {%branch1%\n}\nwhile (%cond%)"
+		"template":"do {%branch1%\n}\nwhile (%cond%);"
 	},
 	"assign": {
 		"template":"%dest% = %src%;"
@@ -24,7 +25,7 @@
 		"template" : "void main(void) {%branch1%\n}"
 	},
 	"io": {
-		"template": "sdt::cin >> %vars%;",
+		"template": "std::cin >> %vars%;",
 		"list": ["vars"],
 		"separator": ",",
 		"glue": " >> "

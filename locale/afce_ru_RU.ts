@@ -3,6 +3,9 @@
 <TS version="2.1" language="ru">
 <context>
     <name>MainWindow</name>
+    <message><source>From code</source><translation>Из кода</translation></message>
+    <message><source>Create a flowchart from code (Ctrl+Shift+V)</source><translation>Создать блок-схему из кода (Ctrl+Shift+V)</translation></message>
+    <message><source>Save failed</source><translation>Не удалось сохранить схему</translation></message>
     <message>
         <location filename="../mainwindow.cpp" line="294"/>
         <source>Tools</source>
@@ -565,5 +568,124 @@
         <source>Home</source>
         <translation>Домой</translation>
     </message>
+</context>
+<context>
+    <name>ImportDialog</name>
+    <message>
+        <source>Flowchart from code</source>
+        <translation>Блок-схема из кода</translation>
+    </message>
+    <message>
+        <source>Auto</source>
+        <translation>Авто</translation>
+    </message>
+    <message>
+        <source>&amp;Language</source>
+        <translation>&amp;Язык</translation>
+    </message>
+    <message>
+        <source>&amp;Function</source>
+        <translation>&amp;Функция</translation>
+    </message>
+    <message>
+        <source>Paste a function or a code snippet here.
+You can also drop a UTF-8 file.</source>
+        <translation>Вставьте функцию или фрагмент кода.
+Сюда же можно перетащить файл в UTF-8.</translation>
+    </message>
+    <message>
+        <source>&amp;Code</source>
+        <translation>&amp;Код</translation>
+    </message>
+    <message>
+        <source>Paste</source>
+        <translation>Вставить</translation>
+    </message>
+    <message>
+        <source>Open…</source>
+        <translation>Открыть…</translation>
+    </message>
+    <message>
+        <source>Example</source>
+        <translation>Пример</translation>
+    </message>
+    <message>
+        <source>Preview</source>
+        <translation>Предпросмотр</translation>
+    </message>
+    <message>
+        <source>Zoom</source>
+        <translation>Масштаб</translation>
+    </message>
+    <message>
+        <source>Fit</source>
+        <translation>Вписать</translation>
+    </message>
+    <message>
+        <source>Create flowchart</source>
+        <translation>Создать схему</translation>
+    </message>
+    <message>
+        <source>Updating preview…</source>
+        <translation>Обновляем схему…</translation>
+    </message>
+    <message>
+        <source>Open source file</source>
+        <translation>Открыть файл с кодом</translation>
+    </message>
+    <message>
+        <source>Source files (*.c *.cpp *.cc *.cxx *.h *.hpp *.py *.js *.mjs *.txt);;All files (*)</source>
+        <translation>Исходный код (*.c *.cpp *.cc *.cxx *.h *.hpp *.py *.js *.mjs *.txt);;Все файлы (*)</translation>
+    </message>
+    <message>
+        <source>Choose a file up to %1 KiB.</source>
+        <translation>Выберите файл размером до %1 КиБ.</translation>
+    </message>
+    <message>
+        <source>Choose a UTF-8 text file.</source>
+        <translation>Выберите текстовый файл в кодировке UTF-8.</translation>
+    </message>
+    <message>
+        <source>Code stays on this computer and is never executed.</source>
+        <translation>Редактор разбирает код на этом компьютере, без запуска.</translation>
+    </message>
+    <message>
+        <source>Your flowchart will appear here as you type.</source>
+        <translation>Схема появится здесь по мере ввода кода.</translation>
+    </message>
+    <message>
+        <source>Line %1</source>
+        <translation>Строка %1</translation>
+    </message>
+    <message>
+        <source>Blocks</source>
+        <translation>Блоков</translation>
+    </message>
+    <message>
+        <source>Click a block to highlight its line of code.</source>
+        <translation>Нажмите на блок, чтобы подсветить строку кода.</translation>
+    </message>
+</context>
+<context>
+    <name>CodeImport</name>
+    <message><source>Use a single variable as the switch expression.</source><translation>Для switch укажите одну переменную.</translation></message>
+    <message><source>Put default last and end each case with break or return.</source><translation>Поставьте default в конце switch и завершайте каждую ветку через break или return.</translation></message>
+    <message><source>Nesting is too deep.</source><translation>Слишком глубокая вложенность. Выберите часть функции.</translation></message>
+    <message><source>Function body expected.</source><translation>Добавьте тело функции.</translation></message>
+    <message><source>More than 500 blocks. Select a smaller fragment.</source><translation>В схеме больше 500 блоков. Выберите фрагмент поменьше.</translation></message>
+    <message><source>Unreachable code skipped at line %1.</source><translation>Пропущен недостижимый код со строки %1.</translation></message>
+    <message><source>Expected an indented Python block.</source><translation>Добавьте блок кода с отступом.</translation></message>
+    <message><source>Loops with an else clause are not supported.</source><translation>Циклы с веткой else пока не поддерживаются.</translation></message>
+    <message><source>Include the surrounding loop and use an unlabelled jump.</source><translation>Вставьте цикл целиком. Переходы по меткам не поддерживаются.</translation></message>
+    <message><source>Unsupported construct (%1). Select a smaller fragment.</source><translation>Конструкция %1 пока не поддерживается. Выберите другой фрагмент.</translation></message>
+    <message><source>Paste up to 256 KiB of text.</source><translation>Вставьте текст размером до 256 КиБ.</translation></message>
+    <message><source>Unknown source language.</source><translation>Не удалось определить язык.</translation></message>
+    <message><source>Parsing took too long. Try a smaller fragment.</source><translation>Не удалось разобрать код за отведённое время. Выберите фрагмент поменьше.</translation></message>
+    <message><source>Expected %1.</source><translation>Ожидается %1.</translation></message>
+    <message><source>Check the syntax and the selected language.</source><translation>Проверьте синтаксис и выбранный язык.</translation></message>
+    <message><source>No executable statements found.</source><translation>Нет команд для построения схемы.</translation></message>
+    <message><source>Fragment</source><translation>Фрагмент</translation></message>
+    <message><source>Function</source><translation>Функция</translation></message>
+    <message><source>  ·  line %1</source><translation>  ·  строка %1</translation></message>
 </context>
 </TS>

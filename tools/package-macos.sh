@@ -1,0 +1,110 @@
+#!/bin/bash
+# Build one native architecture with Qt 5.15 on PATH, after tools/fetch_parsers.py.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root="$PWD"
+if [[ "$(uname -s)" != Darwin ]] || [[ "$(qmake -query QT_VERSION)" != 5.15.* ]]; then
+    echo 'Use macOS and Qt 5.15. Put "$(brew --prefix qt@5)/bin" first on PATH.' >&2
+    exit 1
+fi
+
+arch="$(uname -m)"
+build="$root/.local/macos-$arch"
+bundle="$root/outputs/AFCE-MCP"
+archive="$root/outputs/AFCE-MCP-macOS-$arch.zip"
+app="$bundle/afce.app"
+bin="$app/Contents/MacOS"
+plugins="$app/Contents/PlugIns/platforms"
+if [[ -e "$bundle" ]]; then
+    echo "Move the previous $bundle before packaging a new release." >&2
+    exit 1
+fi
+
+compile() (
+    mkdir -p "$build/$1"
+    cd "$build/$1"
+    shift
+    qmake "$@" CONFIG+=release CONFIG-=debug_and_release "QMAKE_APPLE_DEVICE_ARCHS=$arch"
+    make -j"$(sysctl -n hw.ncpu)"
+)
+
+compile tests "$root/afce.pro" CONFIG+=afce_tests
+cp -R generators help "$build/tests/"
+QT_QPA_PLATFORM=offscreen "$build/tests/afce_tests"
+compile editor "$root/afce.pro"
+compile renderer "$root/native/afce-render.pro"
+
+mkdir -p "$bundle/licenses"
+ditto "$build/editor/afce.app" "$app"
+cp "$build/renderer/release/afce-render" "$bin/"
+test -s "$app/Contents/Resources/locale/afce_ru_RU.qm"
+test -s "$app/Contents/Resources/help/en_US/index.html"
+test -s "$app/Contents/Resources/generators/cpp.json"
+
+# Qt 5 macdeployqt only selects Cocoa. Include offscreen before scanning
+# dependencies so the headless helper also uses the private frameworks.
+mkdir -p "$plugins"
+cp "$(qmake -query QT_INSTALL_PLUGINS)/platforms/libqoffscreen.dylib" "$plugins/"
+macdeployqt "$app" "-executable=$bin/afce-render" -no-strip
+test -s "$plugins/libqcocoa.dylib"
+test -s "$app/Contents/Resources/qt.conf"
+
+# A development machine with Homebrew installed can hide missing dependencies.
+# Check every executable, framework, plug-in and transitive dylib before shipping.
+find "$app/Contents" -type f -print0 | while IFS= read -r -d '' file; do
+    if [[ "$(file -b "$file")" != *Mach-O* ]]; then continue; fi
+    lipo "$file" -verify_arch "$arch"
+    otool -L "$file" | awk 'NR > 1 && $1 ~ /^\// && $1 !~ /^\/(usr\/lib|System\/Library)\// {
+        print "Unbundled dependency in", binary, $1 > "/dev/stderr"; exit 1
+    }' binary="$file"
+    otool -l "$file" | awk '
+        $2 == "LC_VERSION_MIN_MACOSX" { old = 1 }
+        $1 == "minos" || (old && $1 == "version") { print binary, "requires macOS", $2; old = 0 }
+    ' binary="$(basename "$file")"
+done
+
+# Re-sign from the inside out after macdeployqt has changed Mach-O load commands.
+# This is a local ad hoc signature, without a Developer ID or notarization.
+sign() { codesign --force --sign - --timestamp=none "$1"; }
+find "$app/Contents/Frameworks" "$app/Contents/PlugIns" -type f -name '*.dylib' -print0 |
+    while IFS= read -r -d '' dylib; do sign "$dylib"; done
+for framework in "$app/Contents/Frameworks/"*.framework; do sign "$framework"; done
+sign "$bin/afce-render"
+sign "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+
+cp LICENSE CODE-IMPORT.md THIRD-PARTY.md mcp/{afce_mcp.py,register.py,requirements.txt,MCP.md,install.sh} "$bundle/"
+chmod +x "$bundle/install.sh"
+cp -R examples "$bundle/"
+cp licenses/*.txt "$bundle/licenses/"
+for name in tree-sitter tree-sitter-cpp tree-sitter-python tree-sitter-javascript; do
+    cp ".deps/$name/LICENSE" "$bundle/licenses/$name.txt"
+done
+cp .deps/tree-sitter/lib/src/unicode/LICENSE "$bundle/licenses/unicode.txt"
+
+# Retain Homebrew's source recipes, versions and any upstream license files
+# distributed by the formulae that supplied libraries in this app.
+if command -v brew >/dev/null && [[ -f "$(qmake -query QT_INSTALL_PREFIX)/.brew/qt@5.rb" ]]; then
+    notices="$bundle/licenses/Homebrew"
+    mkdir -p "$notices"
+    deps="$(brew deps --installed --formula qt@5)"
+    prefix="$(brew --prefix)"
+    for formula in qt@5 $deps; do
+        keg="$(cd "$prefix/opt/$formula" && pwd -P)"
+        libs=()
+        for lib in "$app/Contents/Frameworks/"*.dylib; do
+            if [[ -f "$keg/lib/$(basename "$lib")" ]]; then libs+=("$(basename "$lib")"); fi
+        done
+        if [[ "$formula" != qt@5 && ${#libs[@]} == 0 ]]; then continue; fi
+        printf '%s %s' "$formula" "$(basename "$keg")" >> "$notices/versions.txt"
+        if (( ${#libs[@]} )); then printf ' %s' "${libs[@]}" >> "$notices/versions.txt"; fi
+        printf '\n' >> "$notices/versions.txt"
+        mkdir -p "$notices/$formula"
+        for notice in "$keg"/.brew/*.rb "$keg"/{LICENSE,LICENCE,COPYING,NOTICE,COPYRIGHT}*; do
+            if [[ -f "$notice" ]]; then cp -L "$notice" "$notices/$formula/"; fi
+        done
+    done
+    cat "$notices/versions.txt"
+fi
+ditto -c -k --keepParent "$bundle" "$archive"
+echo "$archive"

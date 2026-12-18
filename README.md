@@ -1,8 +1,61 @@
-AFCE
-====
+# AFCE MCP
 
-AFCE is a algorithm flowchart editor with code generation and vector graphics. It has a simple graphical user interface written on Qt. This software is cross-platform and can be built under Microsoft Windows, GNU/Linux and MacOS.
+[![Сборка и тесты](https://github.com/at-flixy/afce-mcp/actions/workflows/build.yml/badge.svg)](https://github.com/at-flixy/afce-mcp/actions/workflows/build.yml)
+[![GPL v3](https://img.shields.io/badge/license-GPLv3-blue)](LICENSE)
 
-AFCE allows to create, edit, print and export flowcharts easily for a few minutes. Flowcharts can be exported to several graphical formats including SVG and PNG.
+**Из кода в редактируемую блок-схему.** Вставьте функцию или фрагмент C, C++, Python либо JavaScript в AFCE. Можно также попросить Codex или Claude Code построить схемы сразу для всех функций файла.
 
-Also AFCE can generate a source code based on the flowchart.
+[Скачать готовый выпуск](https://github.com/at-flixy/afce-mcp/releases/latest) · [Редактор](CODE-IMPORT.md) · [Настройка MCP](mcp/MCP.md) · [Сборка и тесты](BUILDING.md)
+
+```cpp
+int larger(int a, int b) {
+    return a > b ? a : b;
+}
+```
+
+![Результат для larger с одним общим выходом](docs/larger.png)
+
+Схема сохраняет один вход и один выход. Обе ветки тернарного оператора приводят к одному блоку «КОНЕЦ». Для редактирования есть формат AFC, для отчётов и презентаций — SVG и PNG.
+
+## Быстрый старт
+
+Скачайте ZIP для своего компьютера из [Releases](https://github.com/at-flixy/afce-mcp/releases/latest) и распакуйте целиком. Для одного редактора достаточно открыть приложение. В пакете с MCP тоже есть редактор.
+
+| Система | Архив с редактором и MCP | Что открыть |
+|---|---|---|
+| Windows x64 | `AFCE-MCP-Windows-x64.zip` | `afce.exe` |
+| macOS с Apple Silicon | `AFCE-MCP-macOS-arm64.zip` | `afce.app` |
+| macOS с Intel | `AFCE-MCP-macOS-x86_64.zip` | `afce.app` |
+
+Целевые системы — Windows 10/11 x64 и macOS 15. Версии, на которых прошла проверка, указаны в описании выпуска. Для 32-разрядной Windows и Windows ARM64 отдельных сборок нет. Сборки не имеют коммерческой подписи. Приложение для Mac подписано локально и не проходило нотариальную проверку Apple.
+
+1. Откройте редактор и выберите **Из кода**. Вставьте пример выше или перетащите в окно файл [positive.cpp](examples/positive.cpp).
+2. Выберите функцию. Щелчок по блоку в предпросмотре переводит курсор на соответствующую строку кода.
+3. Нажмите **Создать схему**. Измените надписи двойным щелчком. Сохраните файл AFC или экспортируйте изображение через меню **Файл**.
+
+## В Codex и Claude Code
+
+Для подключения нужны Python с `venv` (рекомендуется 3.12), CLI выбранного клиента в PATH и доступ к PyPI при установке. Выполните **одну** команду из распакованной папки `AFCE-MCP`. Выберите строку своего клиента.
+
+| Клиент | Windows PowerShell | Терминал macOS |
+|---|---|---|
+| Codex | `.\install.ps1 -Client codex` | `bash install.sh --client codex` |
+| Claude Code | `.\install.ps1 -Client claude` | `bash install.sh --client claude` |
+
+Откройте новый чат и попробуйте запрос.
+
+> Используй MCP AFCE. Построй блок-схему функции larger из examples/positive.cpp. Покажи её в чате и сохрани в AFC, PNG и SVG в масштабе 200%.
+
+По умолчанию пути отсчитываются от распакованной папки, результаты появляются в `outputs/flowcharts`. Для своих файлов можно указать абсолютный путь. [Как выбрать папку проекта, проверить подключение и отключить сервер](mcp/MCP.md).
+
+Парсер работает локально и не запускает входной код. При работе через MCP клиент получает результаты вызовов. Инструкции и прикреплённые к чату файлы обрабатывает выбранный ИИ-клиент. Для автономной работы доступен сам редактор.
+
+## Поддерживаемые конструкции
+
+Ветвления, циклы, присваивания, ввод и вывод, `return`, `break`, `continue`, простые `switch` и тернарные выражения в `return`. Это синтаксический разбор с ограничениями. Например, `goto` и `try/catch` пока не поддерживаются. [Подробности и лимиты](CODE-IMPORT.md#как-читается-код).
+
+## Происхождение и лицензия
+
+Проект основан на [Algorithm Flowchart Editor Виктора Зинкевича и других авторов](https://github.com/viktor-zin/afce/tree/c008e197b00487982394d2465628677148b2dd5a). В этой версии добавлены импорт исходного кода через Tree-sitter, предпросмотр, единый выход из функции, локальный MCP-сервер, установщики и сборки для Windows и macOS. История оригинала сохранена.
+
+[GNU GPL v3](LICENSE) · [Библиотеки и уведомления](THIRD-PARTY.md)

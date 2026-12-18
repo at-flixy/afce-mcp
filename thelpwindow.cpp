@@ -14,6 +14,7 @@
 ****************************************************************************/
 
 #include "thelpwindow.h"
+#include "afcepaths.h"
 #include <QLocale>
 #include <QApplication>
 
@@ -29,10 +30,7 @@ THelpWindow::THelpWindow()
   vl->addWidget(toolBar);
   vl->addWidget(textBrowser);
   widget()->setLayout(vl);
-  textBrowser->setSearchPaths(QStringList() << qApp->applicationDirPath() + "/help/"+QLocale().name() << qApp->applicationDirPath() + "/help/en_US");
-#if defined(Q_WS_X11) or defined(Q_OS_LINUX)
-  textBrowser->setSearchPaths(QStringList() << QString(PROGRAM_DATA_DIR) + "help/"+QLocale().name() << QString(PROGRAM_DATA_DIR) + "help/en_US");
-#endif
+  textBrowser->setSearchPaths(afceHelpPaths());
 
   home();
   toolBar->addAction(QIcon(":/images/back_16_h.png"), tr("Back"), textBrowser, SLOT(backward()));

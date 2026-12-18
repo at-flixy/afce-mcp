@@ -1,0 +1,42 @@
+<evaluation>
+  <qa_pair>
+    <question>In examples/positive.cpp, how many AFCE blocks do sumPositive and larger have together?</question>
+    <answer>8</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Compare the two previews for examples/positive.cpp. How many more blocks does sumPositive have than larger?</question>
+    <answer>2</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Analyze examples/positive.cpp and locate the function whose preview has exactly 3 blocks. How many lines after the first function body does its body begin?</question>
+    <answer>10</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Compare the diagrams from examples/fragment.py and examples/choice.js. How many more blocks are in the Python diagram?</question>
+    <answer>4</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>What is the total number of blocks across examples/fragment.py, examples/choice.js and sumPositive in examples/positive.cpp?</question>
+    <answer>19</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Given int f(int x){return x;} double f(double y){if(y&lt;0) return -y; return y;} how many more blocks does the second overload have than the first? Use their indices.</question>
+    <answer>2</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>For int helper(){return 3;} int main(){int x=helper();return x;} compare the default selection with helper. How many extra blocks does the default diagram contain?</question>
+    <answer>1</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Preview larger in examples/positive.cpp at scales 1 and 2. By what factor does the pixel width change?</question>
+    <answer>2</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Compare int f(){return 1; x++;} and int f(){x++;return 1;}. How many additional blocks are reachable in the second version?</question>
+    <answer>1</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>Analyze int bad(){try {f();}catch(...) {return 0;}} int good(){return 9;} and preview the valid entry. How many of the identified functions are unsupported?</question>
+    <answer>1</answer>
+  </qa_pair>
+</evaluation>

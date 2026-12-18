@@ -78,6 +78,10 @@ private:
   QTextEdit *codeText;
 
   QAction *actNew;
+  QAction *actImport;
+  QString lastSource;
+  void importCode(const QString &source, const QString &path = {});
+  void applyImport(const QString &xml, const QString &source);
   QAction *actOpen;
   QAction *actSave;
   QAction *actSaveAs;
@@ -133,9 +137,11 @@ private:
 protected:
 
 void closeEvent(QCloseEvent *event);
+void dragEnterEvent(QDragEnterEvent *event) override;
+void dropEvent(QDropEvent *event) override;
 
 public:
-    MainWindow(QWidget *parent = 0, Qt::WindowFlags flags = 0);
+    MainWindow(QWidget *parent = nullptr, Qt::WindowFlags flags = {});
     ~MainWindow();
 //    TAlgorithmBlock *root() const;
 //    void setRoot(TAlgorithmBlock *aRoot);

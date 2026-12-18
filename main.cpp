@@ -20,7 +20,9 @@ int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
     QSettings settings("afce", "application");
-    QString localeName = settings.value("locale", QLocale::system().name()).toString();
+    const auto locale = QLocale::system();
+    QString localeName = settings.value("locale", locale.language() == QLocale::Russian
+                                       ? QString("ru_RU") : locale.name()).toString();
     qDebug() << "Available languages: " << MainWindow::enumLanguages();
     setApplicationLocale(localeName);
 #if defined(Q_WS_X11) or defined(Q_OS_LINUX)
@@ -34,5 +36,6 @@ int main(int argc, char *argv[])
     MainWindow w;
     w.setLocale(QLocale(localeName));
     w.show();
+    if (app.arguments().size() > 1) w.slotOpenDocument(app.arguments().at(1));
     return app.exec();
 }

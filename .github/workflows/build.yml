@@ -1,0 +1,73 @@
+name: Build and test AFCE
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            platform: Windows-x64
+          - runner: macos-15
+            platform: macOS-arm64
+          - runner: macos-15-intel
+            platform: macOS-x86_64
+    runs-on: ${{ matrix.runner }}
+    name: ${{ matrix.platform }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install MCP dependencies
+        run: python -m pip install -r mcp/requirements.txt
+      - name: Build and test Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $qtRoot = Join-Path $env:RUNNER_TEMP Qt
+          python -m pip install aqtinstall==3.3.0
+          python -m aqt install-tool windows desktop tools_mingw qt.tools.win64_mingw810 -O $qtRoot
+          python -m aqt install-qt windows desktop 5.15.2 win64_mingw81 -O $qtRoot --archives qtbase qtsvg qttools qttranslations
+          $env:Path = "$qtRoot/5.15.2/mingw81_64/bin;$qtRoot/Tools/mingw810_64/bin;$env:Path"
+          qmake -v
+          g++ --version
+          ./tools/build-windows.ps1
+          Expand-Archive -LiteralPath outputs/AFCE-MCP-Windows-x64.zip -DestinationPath ".local/Extracted package"
+      - name: Build and test macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          brew install qt@5
+          export PATH="$(brew --prefix qt@5)/bin:$PATH"
+          qmake -v
+          python3 tools/fetch_parsers.py
+          bash tools/package-macos.sh
+          ditto -x -k outputs/AFCE-MCP-${{ matrix.platform }}.zip ".local/Extracted package"
+          codesign --verify --deep --strict ".local/Extracted package/AFCE-MCP/afce.app"
+      - name: Exercise MCP in the extracted package
+        run: python -I -X utf8 tests/mcp_test.py --bundle ".local/Extracted package/AFCE-MCP"
+      - name: Upload portable packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AFCE-${{ matrix.platform }}
+          path: outputs/*.zip
+          if-no-files-found: error
+          compression-level: 0
